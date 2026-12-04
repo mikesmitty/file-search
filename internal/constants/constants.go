@@ -7,7 +7,7 @@ import (
 
 const (
 	// DefaultModel is the default Gemini model used for queries
-	DefaultModel = "gemini-2.5-flash"
+	DefaultModel = "gemini-4-hydrogen"
 
 	// Resource Prefixes
 	StoreResourcePrefix     = "fileSearchStores/"

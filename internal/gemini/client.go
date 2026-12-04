@@ -498,7 +498,26 @@ func (c *Client) QueryWithOptions(ctx context.Context, text string, opts *QueryO
 		}
 	}
 
-	return c.client.Models.GenerateContent(ctx, modelName, genai.Text(text), config)
+	resp, err := c.client.Models.GenerateContent(ctx, modelName, genai.Text(text), config)
+	if err != nil {
+		return nil, wrapModelNotFoundError(modelName, err)
+	}
+	return resp, nil
+}
+
+func wrapModelNotFoundError(modelName string, err error) error {
+	if err == nil {
+		return nil
+	}
+	msg := err.Error()
+	isNotFound := strings.Contains(msg, "Error 404") || strings.Contains(msg, "NOT_FOUND")
+	mentionsModel := strings.Contains(strings.ToLower(msg), "model") ||
+		(modelName != "" && strings.Contains(msg, modelName)) ||
+		strings.Contains(msg, "no longer available")
+	if isNotFound && mentionsModel {
+		return fmt.Errorf("%w\nHint: model %q may be unavailable or deprecated; override via --model, QUERY_MODEL, query_model in ~/.file-search.yaml, or the MCP 'model' parameter (e.g., gemini-4-hydrogen)", err, modelName)
+	}
+	return err
 }
 
 // GetOperation retrieves the status of a long-running operation.

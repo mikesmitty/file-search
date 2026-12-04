@@ -2,6 +2,7 @@ package gemini
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 )
@@ -653,5 +654,26 @@ func TestOperationStatusFailedState(t *testing.T) {
 				t.Errorf("Expected Done=%v, got %v", tt.expectDone, tt.status.Done)
 			}
 		})
+	}
+}
+
+func TestWrapModelNotFoundError(t *testing.T) {
+	notFoundErr := errors.New("Error 404, Message: This model models/gemini-2.5-flash is no longer available, Status: NOT_FOUND")
+	wrapped := wrapModelNotFoundError("gemini-2.5-flash", notFoundErr)
+	if !strings.Contains(wrapped.Error(), "QUERY_MODEL") || !strings.Contains(wrapped.Error(), "gemini-4-hydrogen") {
+		t.Errorf("expected helpful hint in wrapped error, got: %v", wrapped)
+	}
+	if !errors.Is(wrapped, notFoundErr) {
+		t.Errorf("expected wrapped error to preserve original error")
+	}
+
+	storeNotFoundErr := errors.New("Error 404, Message: FileSearchStore fileSearchStores/missing not found, Status: NOT_FOUND")
+	if got := wrapModelNotFoundError("gemini-4-hydrogen", storeNotFoundErr); got != storeNotFoundErr {
+		t.Errorf("expected non-model 404 error unchanged, got: %v", got)
+	}
+
+	otherErr := errors.New("network timeout")
+	if got := wrapModelNotFoundError("gemini-4-hydrogen", otherErr); got != otherErr {
+		t.Errorf("expected non-404 error unchanged, got: %v", got)
 	}
 }

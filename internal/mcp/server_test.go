@@ -362,7 +362,7 @@ func TestQueryKnowledgeBase_ModelAndThinkingConfig(t *testing.T) {
 	}{
 		{
 			name:              "falls back to built-in default",
-			wantModel:         "gemini-2.5-flash",
+			wantModel:         "gemini-4-hydrogen",
 			wantThinkingLevel: "",
 		},
 		{
