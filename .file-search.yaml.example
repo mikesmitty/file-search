@@ -54,6 +54,15 @@ mcp_tools:
 # - delete_file: Delete a file from the Files API
 # - delete_document: Delete a document from a store
 
+# Resource/Name Cache Configuration (shared across CLI & MCP)
+# Caches displayName->ID mappings (name_cache_ttl) and List* responses (list_cache_ttl)
+# in an L1 in-memory + L2 file-backed JSON cache.
+# Defaults: cache_enabled=true, name_cache_ttl=1h, list_cache_ttl=60s
+# cache_enabled: true
+# cache_dir: "~/.gemini/cache/file-search"
+# name_cache_ttl: "1h"
+# list_cache_ttl: "60s"
+
 # Shell Completion Configuration
 # Enable or disable dynamic shell completion for resource names
 # Default: true

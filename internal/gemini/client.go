@@ -33,9 +33,14 @@ type OperationStatus struct {
 
 type Client struct {
 	client *genai.Client
+	cache  *ResourceCache
 }
 
 func NewClient(ctx context.Context, apiKey string, httpClient *http.Client) (*Client, error) {
+	return NewClientWithCache(ctx, apiKey, httpClient, CacheConfig{Enabled: httpClient == nil})
+}
+
+func NewClientWithCache(ctx context.Context, apiKey string, httpClient *http.Client, cacheCfg CacheConfig) (*Client, error) {
 	if apiKey == "" {
 		return nil, fmt.Errorf("GEMINI_API_KEY not set")
 	}
@@ -51,7 +56,10 @@ func NewClient(ctx context.Context, apiKey string, httpClient *http.Client) (*Cl
 		return nil, err
 	}
 
-	return &Client{client: client}, nil
+	return &Client{
+		client: client,
+		cache:  NewResourceCache(apiKey, cacheCfg),
+	}, nil
 }
 
 func (c *Client) Close() {
@@ -59,6 +67,11 @@ func (c *Client) Close() {
 }
 
 func (c *Client) ListStores(ctx context.Context) ([]*genai.FileSearchStore, error) {
+	var cached []*genai.FileSearchStore
+	if c.cache != nil && c.cache.get(ctx, "list:stores", c.cache.listTTL, &cached) {
+		return cached, nil
+	}
+
 	resp, err := c.client.FileSearchStores.List(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -73,6 +86,17 @@ func (c *Client) ListStores(ctx context.Context) ([]*genai.FileSearchStore, erro
 			return nil, err
 		}
 		stores = append(stores, resp.Items...)
+	}
+
+	if c.cache != nil {
+		c.cache.set("list:stores", c.cache.listTTL, stores)
+		nameMap := make(map[string]string, len(stores))
+		for _, s := range stores {
+			if s != nil && s.DisplayName != "" {
+				nameMap[s.DisplayName] = s.Name
+			}
+		}
+		c.cache.set("names:stores", c.cache.nameTTL, nameMap)
 	}
 	return stores, nil
 }
@@ -104,6 +128,16 @@ func (c *Client) ResolveStoreName(ctx context.Context, nameOrID string) (string,
 		return nameOrID, nil
 	}
 
+	// Check name cache first
+	if c.cache != nil {
+		var nameMap map[string]string
+		if c.cache.get(ctx, "names:stores", c.cache.nameTTL, &nameMap) {
+			if id, ok := nameMap[nameOrID]; ok && id != "" {
+				return id, nil
+			}
+		}
+	}
+
 	// Otherwise, search for display name
 	stores, err := c.ListStores(ctx)
 	if err != nil {
@@ -125,6 +159,16 @@ func (c *Client) ResolveFileName(ctx context.Context, nameOrID string) (string, 
 	// If already a resource name, return as-is
 	if strings.HasPrefix(nameOrID, constants.FileResourcePrefix) {
 		return nameOrID, nil
+	}
+
+	// Check name cache first
+	if c.cache != nil {
+		var nameMap map[string]string
+		if c.cache.get(ctx, "names:files", c.cache.nameTTL, &nameMap) {
+			if id, ok := nameMap[nameOrID]; ok && id != "" {
+				return id, nil
+			}
+		}
 	}
 
 	// Otherwise, search for display name
@@ -155,6 +199,16 @@ func (c *Client) ResolveDocumentName(ctx context.Context, storeNameOrID, docName
 	storeID, err := c.ResolveStoreName(ctx, storeNameOrID)
 	if err != nil {
 		return "", err
+	}
+
+	// Check name cache first
+	if c.cache != nil {
+		var nameMap map[string]string
+		if c.cache.get(ctx, "names:docs:"+storeID, c.cache.nameTTL, &nameMap) {
+			if id, ok := nameMap[docNameOrID]; ok && id != "" {
+				return id, nil
+			}
+		}
 	}
 
 	// Search for document by display name
@@ -225,13 +279,26 @@ func (c *Client) DeleteStore(ctx context.Context, name string, force bool) error
 		cfg.Force = new(bool)
 		*cfg.Force = true
 	}
-	return c.client.FileSearchStores.Delete(ctx, name, cfg)
+	if err := c.client.FileSearchStores.Delete(ctx, name, cfg); err != nil {
+		return err
+	}
+	if c.cache != nil {
+		c.cache.invalidate("list:stores", "names:stores", "list:docs:"+name, "names:docs:"+name)
+	}
+	return nil
 }
 
 func (c *Client) CreateStore(ctx context.Context, displayName string) (*genai.FileSearchStore, error) {
-	return c.client.FileSearchStores.Create(ctx, &genai.CreateFileSearchStoreConfig{
+	store, err := c.client.FileSearchStores.Create(ctx, &genai.CreateFileSearchStoreConfig{
 		DisplayName: displayName,
 	})
+	if err != nil {
+		return nil, err
+	}
+	if c.cache != nil {
+		c.cache.invalidate("list:stores", "names:stores")
+	}
+	return store, nil
 }
 
 type UploadFileOptions struct {
@@ -323,6 +390,9 @@ func (c *Client) UploadFile(ctx context.Context, path string, opts *UploadFileOp
 		if !opts.Quiet {
 			fmt.Println("\n✓ Upload and index complete.")
 		}
+		if c.cache != nil {
+			c.cache.invalidate("list:docs:"+opts.StoreName, "names:docs:"+opts.StoreName, "list:stores")
+		}
 		return nil, nil
 	}
 
@@ -337,6 +407,9 @@ func (c *Client) UploadFile(ctx context.Context, path string, opts *UploadFileOp
 	res, err := c.client.Files.UploadFromPath(ctx, path, config)
 	if err != nil {
 		return nil, err
+	}
+	if c.cache != nil {
+		c.cache.invalidate("list:files", "names:files")
 	}
 	return res, nil
 }
@@ -382,10 +455,18 @@ func (c *Client) ImportFile(ctx context.Context, fileID, storeID string, opts *I
 	if !opts.Quiet {
 		fmt.Println("\n✓ Import complete.")
 	}
+	if c.cache != nil {
+		c.cache.invalidate("list:docs:"+storeID, "names:docs:"+storeID, "list:stores")
+	}
 	return nil
 }
 
 func (c *Client) ListFiles(ctx context.Context) ([]*genai.File, error) {
+	var cached []*genai.File
+	if c.cache != nil && c.cache.get(ctx, "list:files", c.cache.listTTL, &cached) {
+		return cached, nil
+	}
+
 	resp, err := c.client.Files.List(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -401,6 +482,17 @@ func (c *Client) ListFiles(ctx context.Context) ([]*genai.File, error) {
 		}
 		files = append(files, resp.Items...)
 	}
+
+	if c.cache != nil {
+		c.cache.set("list:files", c.cache.listTTL, files)
+		nameMap := make(map[string]string, len(files))
+		for _, f := range files {
+			if f != nil && f.DisplayName != "" {
+				nameMap[f.DisplayName] = f.Name
+			}
+		}
+		c.cache.set("names:files", c.cache.nameTTL, nameMap)
+	}
 	return files, nil
 }
 
@@ -409,6 +501,11 @@ func (c *Client) GetFile(ctx context.Context, name string) (*genai.File, error) 
 }
 
 func (c *Client) ListDocuments(ctx context.Context, storeName string) ([]*genai.Document, error) {
+	var cached []*genai.Document
+	if c.cache != nil && c.cache.get(ctx, "list:docs:"+storeName, c.cache.listTTL, &cached) {
+		return cached, nil
+	}
+
 	resp, err := c.client.FileSearchStores.Documents.List(ctx, storeName, nil)
 	if err != nil {
 		return nil, err
@@ -424,6 +521,17 @@ func (c *Client) ListDocuments(ctx context.Context, storeName string) ([]*genai.
 		}
 		docs = append(docs, resp.Items...)
 	}
+
+	if c.cache != nil {
+		c.cache.set("list:docs:"+storeName, c.cache.listTTL, docs)
+		nameMap := make(map[string]string, len(docs))
+		for _, d := range docs {
+			if d != nil && d.DisplayName != "" {
+				nameMap[d.DisplayName] = d.Name
+			}
+		}
+		c.cache.set("names:docs:"+storeName, c.cache.nameTTL, nameMap)
+	}
 	return docs, nil
 }
 
@@ -437,11 +545,27 @@ func (c *Client) DeleteDocument(ctx context.Context, name string, force bool) er
 		cfg.Force = new(bool)
 		*cfg.Force = true
 	}
-	return c.client.FileSearchStores.Documents.Delete(ctx, name, cfg)
+	if err := c.client.FileSearchStores.Documents.Delete(ctx, name, cfg); err != nil {
+		return err
+	}
+	if c.cache != nil {
+		if idx := strings.Index(name, constants.DocumentResourcePrefix); idx > 0 {
+			storeID := name[:idx]
+			c.cache.invalidate("list:docs:"+storeID, "names:docs:"+storeID, "list:stores")
+		} else {
+			c.cache.invalidatePrefix("list:docs:")
+			c.cache.invalidatePrefix("names:docs:")
+			c.cache.invalidate("list:stores")
+		}
+	}
+	return nil
 }
 
 func (c *Client) DeleteFile(ctx context.Context, name string) error {
 	_, err := c.client.Files.Delete(ctx, name, nil)
+	if err == nil && c.cache != nil {
+		c.cache.invalidate("list:files", "names:files")
+	}
 	return err
 }
 

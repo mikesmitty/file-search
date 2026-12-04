@@ -57,6 +57,7 @@ func NewServer(client GeminiClient, enabledTools []string) *server.MCPServer {
 	if isToolEnabled("list_stores") || isToolEnabled("all") {
 		s.AddTool(mcp.NewTool("list_stores",
 			mcp.WithDescription("List all File Search Stores. Returns a JSON array of store objects containing name, displayName, and other metadata."),
+			mcp.WithBoolean("refresh", mcp.Description("Bypass resource cache and fetch fresh stores from the API.")),
 		), makeListStoresHandler(client))
 	}
 
@@ -64,6 +65,7 @@ func NewServer(client GeminiClient, enabledTools []string) *server.MCPServer {
 	if isToolEnabled("list_files") || isToolEnabled("all") {
 		s.AddTool(mcp.NewTool("list_files",
 			mcp.WithDescription("List all files in the Gemini Files API. Returns a JSON array of file objects."),
+			mcp.WithBoolean("refresh", mcp.Description("Bypass resource cache and fetch fresh files from the API.")),
 		), makeListFilesHandler(client))
 	}
 
@@ -72,6 +74,7 @@ func NewServer(client GeminiClient, enabledTools []string) *server.MCPServer {
 		s.AddTool(mcp.NewTool("list_documents",
 			mcp.WithDescription("List all documents within a specified File Search Store. Returns a JSON array of document objects."),
 			mcp.WithString("store_name", mcp.Required(), mcp.Description("The resource name or display name of the store to list documents from.")),
+			mcp.WithBoolean("refresh", mcp.Description("Bypass resource cache and fetch fresh documents from the API.")),
 		), makeListDocumentsHandler(client))
 	}
 
@@ -339,6 +342,9 @@ func makeListStoresHandler(client GeminiClient) func(ctx context.Context, reques
 		if client == nil {
 			return mcp.NewToolResultError("Gemini API key not configured. Please set GEMINI_API_KEY environment variable."), nil
 		}
+		if args, ok := request.Params.Arguments.(map[string]interface{}); ok && getBoolArg(args, "refresh") {
+			ctx = gemini.ContextWithCacheBypass(ctx)
+		}
 		stores, err := client.ListStores(ctx)
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
@@ -357,6 +363,9 @@ func makeListFilesHandler(client GeminiClient) func(ctx context.Context, request
 	return func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		if client == nil {
 			return mcp.NewToolResultError("Gemini API key not configured. Please set GEMINI_API_KEY environment variable."), nil
+		}
+		if args, ok := request.Params.Arguments.(map[string]interface{}); ok && getBoolArg(args, "refresh") {
+			ctx = gemini.ContextWithCacheBypass(ctx)
 		}
 		files, err := client.ListFiles(ctx)
 		if err != nil {
@@ -384,6 +393,9 @@ func makeListDocumentsHandler(client GeminiClient) func(ctx context.Context, req
 		storeName, ok := getStringArg(args, "store_name")
 		if !ok {
 			return mcp.NewToolResultError("store_name must be a string"), nil
+		}
+		if getBoolArg(args, "refresh") {
+			ctx = gemini.ContextWithCacheBypass(ctx)
 		}
 
 		// Resolve store name
