@@ -1,5 +1,7 @@
 package constants
 
+import "strings"
+
 const (
 	// DefaultModel is the default Gemini model used for queries
 	DefaultModel = "gemini-2.5-flash"
@@ -9,7 +11,28 @@ const (
 	FileResourcePrefix      = "files/"
 	DocumentResourcePrefix  = "/documents/"
 	OperationResourcePrefix = "/operations/"
+	ModelResourcePrefix     = "models/"
 )
+
+// NormalizeEmbeddingModel ensures a non-empty embedding model has the "models/" prefix.
+func NormalizeEmbeddingModel(model string) string {
+	trimmed := strings.TrimSpace(model)
+	if trimmed == "" {
+		return ""
+	}
+	if strings.HasPrefix(trimmed, ModelResourcePrefix) {
+		return trimmed
+	}
+	return ModelResourcePrefix + trimmed
+}
+
+// GetEmbeddingModelList returns known embedding models supported by File Search stores.
+func GetEmbeddingModelList() []string {
+	return []string{
+		"models/gemini-embedding-001",
+		"models/gemini-embedding-2",
+	}
+}
 
 // GetModelList returns the list of models known to support file search
 func GetModelList() []string {

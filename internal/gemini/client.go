@@ -228,10 +228,14 @@ func (c *Client) DeleteStore(ctx context.Context, name string, force bool) error
 	return c.client.FileSearchStores.Delete(ctx, name, cfg)
 }
 
-func (c *Client) CreateStore(ctx context.Context, displayName string) (*genai.FileSearchStore, error) {
-	return c.client.FileSearchStores.Create(ctx, &genai.CreateFileSearchStoreConfig{
+func (c *Client) CreateStore(ctx context.Context, displayName string, embeddingModel string) (*genai.FileSearchStore, error) {
+	cfg := &genai.CreateFileSearchStoreConfig{
 		DisplayName: displayName,
-	})
+	}
+	if normalized := constants.NormalizeEmbeddingModel(embeddingModel); normalized != "" {
+		cfg.EmbeddingModel = normalized
+	}
+	return c.client.FileSearchStores.Create(ctx, cfg)
 }
 
 type UploadFileOptions struct {
