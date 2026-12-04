@@ -30,14 +30,28 @@ type GeminiClient interface {
 	Close()
 }
 
+// ServerConfig configures optional defaults for the MCP server.
+type ServerConfig struct {
+	DefaultQueryFormat string
+}
+
 func RunServer(ctx context.Context, client GeminiClient, enabledTools []string) error {
-	s := NewServer(client, enabledTools)
+	return RunServerWithConfig(ctx, client, enabledTools, ServerConfig{})
+}
+
+func RunServerWithConfig(ctx context.Context, client GeminiClient, enabledTools []string, cfg ServerConfig) error {
+	s := NewServerWithConfig(client, enabledTools, cfg)
 	return server.ServeStdio(s)
 }
 
 // NewServer creates a new MCP server instance with the configured tools.
 // It is exported to allow testing of the server configuration and tool registration.
 func NewServer(client GeminiClient, enabledTools []string) *server.MCPServer {
+	return NewServerWithConfig(client, enabledTools, ServerConfig{})
+}
+
+// NewServerWithConfig creates a new MCP server instance with the configured tools and defaults.
+func NewServerWithConfig(client GeminiClient, enabledTools []string, cfg ServerConfig) *server.MCPServer {
 	s := server.NewMCPServer(
 		"Gemini File Search",
 		"1.0.0",
@@ -178,13 +192,18 @@ func NewServer(client GeminiClient, enabledTools []string) *server.MCPServer {
 
 	// Tool: query_knowledge_base
 	if isToolEnabled("query_knowledge_base") || isToolEnabled("query") || isToolEnabled("all") {
+		defaultFormat := cfg.DefaultQueryFormat
+		if defaultFormat == "" {
+			defaultFormat = "raw"
+		}
 		s.AddTool(mcp.NewTool("query_knowledge_base",
 			mcp.WithDescription("Query the knowledge base using Gemini File Search. Use this to answer questions based on uploaded documents."),
 			mcp.WithString("query", mcp.Required(), mcp.Description("The question or query to ask.")),
 			mcp.WithString("store_name", mcp.Description("The resource name or display name of the store to search. If omitted, searches all stores (if supported) or requires specific configuration.")),
 			mcp.WithString("model", mcp.Description("The model to use (default: "+constants.DefaultModel+").")),
 			mcp.WithString("metadata_filter", mcp.Description("Optional metadata filter expression to narrow search results. Examples: 'category = \"research\"' for exact match, 'status = \"reviewed\" AND priority = \"high\"' for multiple conditions, 'author = \"Smith\"' for filtering by author metadata.")),
-		), makeQueryKnowledgeBaseHandler(client))
+			mcp.WithString("format", mcp.Description("Optional output format: raw (full API JSON), text (answer + sources), compact (lean JSON with answer + sources). Default: "+defaultFormat+".")),
+		), makeQueryKnowledgeBaseHandler(client, cfg))
 	}
 
 	// Tool: upload_file
@@ -292,7 +311,7 @@ func getBoolArg(args map[string]interface{}, key string) bool {
 	return b && ok
 }
 
-func makeQueryKnowledgeBaseHandler(client GeminiClient) func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+func makeQueryKnowledgeBaseHandler(client GeminiClient, cfg ServerConfig) func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	return func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		if client == nil {
 			return mcp.NewToolResultError("Gemini API key not configured. Please set GEMINI_API_KEY environment variable."), nil
@@ -312,9 +331,19 @@ func makeQueryKnowledgeBaseHandler(client GeminiClient) func(ctx context.Context
 			model = constants.DefaultModel
 		}
 		metadataFilter, _ := getStringArg(args, "metadata_filter")
+		formatArg, _ := getStringArg(args, "format")
+		if formatArg == "" {
+			formatArg = cfg.DefaultQueryFormat
+		}
+		format, err := gemini.NormalizeQueryFormat(formatArg)
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		if format == "" {
+			format = "raw"
+		}
 
 		var storeID string
-		var err error
 		if storeName != "" {
 			storeID, err = client.ResolveStoreName(ctx, storeName)
 			if err != nil {
@@ -326,11 +355,23 @@ func makeQueryKnowledgeBaseHandler(client GeminiClient) func(ctx context.Context
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
-		res, err := mcp.NewToolResultJSON(resp)
-		if err != nil {
-			return mcp.NewToolResultError(err.Error()), nil
+
+		switch format {
+		case "text":
+			return mcp.NewToolResultText(gemini.FormatQueryText(resp, gemini.FormatQueryOptions{FullText: true})), nil
+		case "compact":
+			res, err := mcp.NewToolResultJSON(gemini.ExtractQueryResult(resp))
+			if err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
+			return res, nil
+		default:
+			res, err := mcp.NewToolResultJSON(resp)
+			if err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
+			return res, nil
 		}
-		return res, nil
 	}
 }
 

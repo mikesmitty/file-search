@@ -339,3 +339,104 @@ func TestListDocumentsHandler_OutputFormat(t *testing.T) {
 		t.Errorf("Expected 'documents' to be a non-empty array, got: %s", textContent.Text)
 	}
 }
+
+func TestQueryKnowledgeBase_Format(t *testing.T) {
+	sampleResp := &genai.GenerateContentResponse{
+		Candidates: []*genai.Candidate{
+			{
+				Content: &genai.Content{
+					Parts: []*genai.Part{{Text: "42 is the answer."}},
+				},
+				GroundingMetadata: &genai.GroundingMetadata{
+					GroundingChunks: []*genai.GroundingChunk{
+						{
+							RetrievedContext: &genai.GroundingChunkRetrievedContext{
+								Title: "guide.pdf",
+								Text:  "The ultimate answer is 42.",
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	mockClient := &MockGeminiClient{
+		QueryFunc: func(ctx context.Context, text string, storeName string, modelName string, metadataFilter string) (*genai.GenerateContentResponse, error) {
+			return sampleResp, nil
+		},
+	}
+
+	t.Run("defaults to raw JSON when unconfigured", func(t *testing.T) {
+		handler := makeQueryKnowledgeBaseHandler(mockClient, ServerConfig{})
+		res, err := handler(context.Background(), mcp.CallToolRequest{
+			Params: mcp.CallToolParams{
+				Name:      "query_knowledge_base",
+				Arguments: map[string]interface{}{"query": "what is the answer?"},
+			},
+		})
+		if err != nil || res.IsError {
+			t.Fatalf("unexpected error: err=%v res=%v", err, res)
+		}
+		var raw genai.GenerateContentResponse
+		if err := json.Unmarshal([]byte(res.Content[0].(mcp.TextContent).Text), &raw); err != nil {
+			t.Fatalf("expected raw GenerateContentResponse JSON: %v", err)
+		}
+		if len(raw.Candidates) != 1 {
+			t.Errorf("expected 1 candidate in raw JSON")
+		}
+	})
+
+	t.Run("uses configured text format", func(t *testing.T) {
+		handler := makeQueryKnowledgeBaseHandler(mockClient, ServerConfig{DefaultQueryFormat: "text"})
+		res, err := handler(context.Background(), mcp.CallToolRequest{
+			Params: mcp.CallToolParams{
+				Name:      "query_knowledge_base",
+				Arguments: map[string]interface{}{"query": "what is the answer?"},
+			},
+		})
+		if err != nil || res.IsError {
+			t.Fatalf("unexpected error: err=%v res=%v", err, res)
+		}
+		text := res.Content[0].(mcp.TextContent).Text
+		if text == "" || text[0] == '{' {
+			t.Errorf("expected plain text output, got: %s", text)
+		}
+	})
+
+	t.Run("per-call compact format overrides server default", func(t *testing.T) {
+		handler := makeQueryKnowledgeBaseHandler(mockClient, ServerConfig{DefaultQueryFormat: "text"})
+		res, err := handler(context.Background(), mcp.CallToolRequest{
+			Params: mcp.CallToolParams{
+				Name:      "query_knowledge_base",
+				Arguments: map[string]interface{}{"query": "what is the answer?", "format": "compact"},
+			},
+		})
+		if err != nil || res.IsError {
+			t.Fatalf("unexpected error: err=%v res=%v", err, res)
+		}
+		var compact gemini.CompactQueryResult
+		if err := json.Unmarshal([]byte(res.Content[0].(mcp.TextContent).Text), &compact); err != nil {
+			t.Fatalf("expected compact JSON: %v", err)
+		}
+		if compact.Answer != "42 is the answer." || len(compact.Sources) != 1 {
+			t.Errorf("unexpected compact output: %+v", compact)
+		}
+	})
+
+	t.Run("rejects invalid format", func(t *testing.T) {
+		handler := makeQueryKnowledgeBaseHandler(mockClient, ServerConfig{})
+		res, err := handler(context.Background(), mcp.CallToolRequest{
+			Params: mcp.CallToolParams{
+				Name:      "query_knowledge_base",
+				Arguments: map[string]interface{}{"query": "hi", "format": "xml"},
+			},
+		})
+		if err != nil {
+			t.Fatalf("unexpected err: %v", err)
+		}
+		if !res.IsError {
+			t.Errorf("expected tool error for invalid format")
+		}
+	})
+}
