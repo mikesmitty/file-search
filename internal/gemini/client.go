@@ -445,15 +445,57 @@ func (c *Client) DeleteFile(ctx context.Context, name string) error {
 	return err
 }
 
-func (c *Client) Query(ctx context.Context, text string, storeName string, modelName string, metadataFilter string) (*genai.GenerateContentResponse, error) {
-	var config *genai.GenerateContentConfig
+type QueryOptions struct {
+	StoreName      string
+	ModelName      string
+	MetadataFilter string
+	ThinkingLevel  string
+}
 
-	if storeName != "" {
-		fs := &genai.FileSearch{FileSearchStoreNames: []string{storeName}}
-		if metadataFilter != "" {
-			fs.MetadataFilter = metadataFilter
+func (c *Client) Query(ctx context.Context, text string, storeName string, modelName string, metadataFilter string) (*genai.GenerateContentResponse, error) {
+	return c.QueryWithOptions(ctx, text, &QueryOptions{
+		StoreName:      storeName,
+		ModelName:      modelName,
+		MetadataFilter: metadataFilter,
+	})
+}
+
+func (c *Client) QueryWithOptions(ctx context.Context, text string, opts *QueryOptions) (*genai.GenerateContentResponse, error) {
+	if opts == nil {
+		opts = &QueryOptions{}
+	}
+
+	modelName := opts.ModelName
+	if modelName == "" {
+		modelName = constants.DefaultModel
+	}
+
+	var config *genai.GenerateContentConfig
+	ensureConfig := func() *genai.GenerateContentConfig {
+		if config == nil {
+			config = &genai.GenerateContentConfig{}
 		}
-		config = &genai.GenerateContentConfig{Tools: []*genai.Tool{{FileSearch: fs}}}
+		return config
+	}
+
+	if opts.StoreName != "" {
+		fs := &genai.FileSearch{FileSearchStoreNames: []string{opts.StoreName}}
+		if opts.MetadataFilter != "" {
+			fs.MetadataFilter = opts.MetadataFilter
+		}
+		ensureConfig().Tools = []*genai.Tool{{FileSearch: fs}}
+	}
+
+	if opts.ThinkingLevel != "" {
+		level, err := constants.NormalizeThinkingLevel(opts.ThinkingLevel)
+		if err != nil {
+			return nil, err
+		}
+		if level != "" {
+			ensureConfig().ThinkingConfig = &genai.ThinkingConfig{
+				ThinkingLevel: genai.ThinkingLevel(level),
+			}
+		}
 	}
 
 	return c.client.Models.GenerateContent(ctx, modelName, genai.Text(text), config)

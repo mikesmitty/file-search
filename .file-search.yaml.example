@@ -7,6 +7,14 @@
 # - Command flag: --api-key
 # api_key: "your-api-key-here"
 
+# Query Model & Thinking Configuration (optional)
+# Override the default generation model and thinking level used by query / query_knowledge_base.
+# You can also set via:
+# - Environment variables: QUERY_MODEL=gemini-4-hydrogen, THINKING_LEVEL=low
+# - Command flags: --model / --query-model, --thinking-level
+# query_model: "gemini-4-hydrogen"
+# thinking_level: "low"
+
 # MCP Server Configuration
 # Configure which tools are available in the MCP server
 # Default: ["query_knowledge_base"]
