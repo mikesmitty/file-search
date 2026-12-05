@@ -5,11 +5,15 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"time"
+
+	"google.golang.org/genai"
 )
 
 type cacheBypassKey struct{}
@@ -268,4 +272,50 @@ func (rc *ResourceCache) invalidatePrefix(prefix string) {
 			_ = os.Remove(filepath.Join(rc.dir, e.Name()))
 		}
 	}
+}
+
+// isResourceMissingError reports whether err indicates a resource was not found
+// or is no longer accessible (HTTP 404 NOT_FOUND or 403 PERMISSION_DENIED).
+// The Gemini Files and FileSearchStores APIs commonly return 403 PERMISSION_DENIED
+// when a resource has been deleted or expired.
+func isResourceMissingError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var apiErr genai.APIError
+	if errors.As(err, &apiErr) {
+		if apiErr.Code == http.StatusNotFound || apiErr.Code == http.StatusForbidden ||
+			apiErr.Status == "NOT_FOUND" || apiErr.Status == "PERMISSION_DENIED" {
+			return true
+		}
+	}
+	var apiErrPtr *genai.APIError
+	if errors.As(err, &apiErrPtr) && apiErrPtr != nil {
+		if apiErrPtr.Code == http.StatusNotFound || apiErrPtr.Code == http.StatusForbidden ||
+			apiErrPtr.Status == "NOT_FOUND" || apiErrPtr.Status == "PERMISSION_DENIED" {
+			return true
+		}
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "Error 404") ||
+		strings.Contains(msg, "NOT_FOUND") ||
+		strings.Contains(msg, "Error 403") ||
+		strings.Contains(msg, "PERMISSION_DENIED")
+}
+
+// isLikelyModelError reports whether an API error from GenerateContent points to
+// an unavailable/missing model rather than a missing FileSearchStore, so we avoid
+// evicting valid store caches on bad model names.
+func isLikelyModelError(modelName, storeName string, err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	lower := strings.ToLower(msg)
+	if (storeName != "" && strings.Contains(msg, storeName)) || strings.Contains(lower, "filesearchstore") {
+		return false
+	}
+	return strings.Contains(lower, "model") ||
+		(modelName != "" && strings.Contains(msg, modelName)) ||
+		strings.Contains(lower, "no longer available")
 }

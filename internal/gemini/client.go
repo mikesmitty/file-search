@@ -66,6 +66,41 @@ func (c *Client) Close() {
 	// No-op for this SDK as it doesn't expose Close
 }
 
+func (c *Client) invalidateStoreCache(storeName string) {
+	if c.cache == nil {
+		return
+	}
+	keys := []string{"list:stores", "names:stores"}
+	if storeName != "" {
+		keys = append(keys, "list:docs:"+storeName, "names:docs:"+storeName)
+	}
+	c.cache.invalidate(keys...)
+}
+
+func (c *Client) invalidateDocumentCache(docName string, includeStoreNames bool) {
+	if c.cache == nil {
+		return
+	}
+	if idx := strings.Index(docName, constants.DocumentResourcePrefix); idx > 0 {
+		storeID := docName[:idx]
+		c.cache.invalidate("list:docs:"+storeID, "names:docs:"+storeID, "list:stores")
+	} else {
+		c.cache.invalidatePrefix("list:docs:")
+		c.cache.invalidatePrefix("names:docs:")
+		c.cache.invalidate("list:stores")
+	}
+	if includeStoreNames {
+		c.cache.invalidate("names:stores")
+	}
+}
+
+func (c *Client) invalidateFileCache() {
+	if c.cache == nil {
+		return
+	}
+	c.cache.invalidate("list:files", "names:files")
+}
+
 func (c *Client) ListStores(ctx context.Context) ([]*genai.FileSearchStore, error) {
 	var cached []*genai.FileSearchStore
 	if c.cache != nil && c.cache.get(ctx, "list:stores", c.cache.listTTL, &cached) {
@@ -129,17 +164,21 @@ func (c *Client) ResolveStoreName(ctx context.Context, nameOrID string) (string,
 	}
 
 	// Check name cache first
+	listCtx := ctx
 	if c.cache != nil {
 		var nameMap map[string]string
 		if c.cache.get(ctx, "names:stores", c.cache.nameTTL, &nameMap) {
 			if id, ok := nameMap[nameOrID]; ok && id != "" {
 				return id, nil
 			}
+			// Name wasn't in the cached map; bypass the list cache so externally
+			// created stores are discovered immediately.
+			listCtx = ContextWithCacheBypass(ctx)
 		}
 	}
 
 	// Otherwise, search for display name
-	stores, err := c.ListStores(ctx)
+	stores, err := c.ListStores(listCtx)
 	if err != nil {
 		return "", err
 	}
@@ -162,17 +201,21 @@ func (c *Client) ResolveFileName(ctx context.Context, nameOrID string) (string, 
 	}
 
 	// Check name cache first
+	listCtx := ctx
 	if c.cache != nil {
 		var nameMap map[string]string
 		if c.cache.get(ctx, "names:files", c.cache.nameTTL, &nameMap) {
 			if id, ok := nameMap[nameOrID]; ok && id != "" {
 				return id, nil
 			}
+			// Name wasn't in the cached map; bypass the list cache so externally
+			// created files are discovered immediately.
+			listCtx = ContextWithCacheBypass(ctx)
 		}
 	}
 
 	// Otherwise, search for display name
-	files, err := c.ListFiles(ctx)
+	files, err := c.ListFiles(listCtx)
 	if err != nil {
 		return "", err
 	}
@@ -202,17 +245,21 @@ func (c *Client) ResolveDocumentName(ctx context.Context, storeNameOrID, docName
 	}
 
 	// Check name cache first
+	listCtx := ctx
 	if c.cache != nil {
 		var nameMap map[string]string
 		if c.cache.get(ctx, "names:docs:"+storeID, c.cache.nameTTL, &nameMap) {
 			if id, ok := nameMap[docNameOrID]; ok && id != "" {
 				return id, nil
 			}
+			// Name wasn't in the cached map; bypass the list cache so externally
+			// created documents are discovered immediately.
+			listCtx = ContextWithCacheBypass(ctx)
 		}
 	}
 
 	// Search for document by display name
-	docs, err := c.ListDocuments(ctx, storeID)
+	docs, err := c.ListDocuments(listCtx, storeID)
 	if err != nil {
 		return "", err
 	}
@@ -269,7 +316,14 @@ func (c *Client) GetDocumentNames(ctx context.Context, storeID string) ([]string
 }
 
 func (c *Client) GetStore(ctx context.Context, name string) (*genai.FileSearchStore, error) {
-	return c.client.FileSearchStores.Get(ctx, name, nil)
+	store, err := c.client.FileSearchStores.Get(ctx, name, nil)
+	if err != nil {
+		if isResourceMissingError(err) {
+			c.invalidateStoreCache(name)
+		}
+		return nil, err
+	}
+	return store, nil
 }
 
 func (c *Client) DeleteStore(ctx context.Context, name string, force bool) error {
@@ -280,11 +334,12 @@ func (c *Client) DeleteStore(ctx context.Context, name string, force bool) error
 		*cfg.Force = true
 	}
 	if err := c.client.FileSearchStores.Delete(ctx, name, cfg); err != nil {
+		if isResourceMissingError(err) {
+			c.invalidateStoreCache(name)
+		}
 		return err
 	}
-	if c.cache != nil {
-		c.cache.invalidate("list:stores", "names:stores", "list:docs:"+name, "names:docs:"+name)
-	}
+	c.invalidateStoreCache(name)
 	return nil
 }
 
@@ -364,6 +419,9 @@ func (c *Client) UploadFile(ctx context.Context, path string, opts *UploadFileOp
 
 		op, err := c.client.FileSearchStores.UploadToFileSearchStoreFromPath(ctx, path, opts.StoreName, config)
 		if err != nil {
+			if isResourceMissingError(err) {
+				c.invalidateStoreCache(opts.StoreName)
+			}
 			return nil, err
 		}
 
@@ -381,6 +439,9 @@ func (c *Client) UploadFile(ctx context.Context, path string, opts *UploadFileOp
 			time.Sleep(2 * time.Second)
 			op, err = c.client.Operations.GetUploadToFileSearchStoreOperation(ctx, op, nil)
 			if err != nil {
+				if isResourceMissingError(err) {
+					c.invalidateStoreCache(opts.StoreName)
+				}
 				if !opts.Quiet {
 					fmt.Println() // New line before error
 				}
@@ -428,6 +489,10 @@ func (c *Client) ImportFile(ctx context.Context, fileID, storeID string, opts *I
 
 	op, err := c.client.FileSearchStores.ImportFile(ctx, storeID, fileID, &genai.ImportFileConfig{})
 	if err != nil {
+		if isResourceMissingError(err) {
+			c.invalidateFileCache()
+			c.invalidateStoreCache(storeID)
+		}
 		return err
 	}
 
@@ -446,6 +511,10 @@ func (c *Client) ImportFile(ctx context.Context, fileID, storeID string, opts *I
 		time.Sleep(2 * time.Second)
 		op, err = c.client.Operations.GetImportFileOperation(ctx, op, nil)
 		if err != nil {
+			if isResourceMissingError(err) {
+				c.invalidateFileCache()
+				c.invalidateStoreCache(storeID)
+			}
 			if !opts.Quiet {
 				fmt.Println() // New line before error
 			}
@@ -497,7 +566,14 @@ func (c *Client) ListFiles(ctx context.Context) ([]*genai.File, error) {
 }
 
 func (c *Client) GetFile(ctx context.Context, name string) (*genai.File, error) {
-	return c.client.Files.Get(ctx, name, nil)
+	file, err := c.client.Files.Get(ctx, name, nil)
+	if err != nil {
+		if isResourceMissingError(err) {
+			c.invalidateFileCache()
+		}
+		return nil, err
+	}
+	return file, nil
 }
 
 func (c *Client) ListDocuments(ctx context.Context, storeName string) ([]*genai.Document, error) {
@@ -508,6 +584,9 @@ func (c *Client) ListDocuments(ctx context.Context, storeName string) ([]*genai.
 
 	resp, err := c.client.FileSearchStores.Documents.List(ctx, storeName, nil)
 	if err != nil {
+		if isResourceMissingError(err) {
+			c.invalidateStoreCache(storeName)
+		}
 		return nil, err
 	}
 
@@ -517,6 +596,9 @@ func (c *Client) ListDocuments(ctx context.Context, storeName string) ([]*genai.
 	for resp.NextPageToken != "" {
 		resp, err = resp.Next(ctx)
 		if err != nil {
+			if isResourceMissingError(err) {
+				c.invalidateStoreCache(storeName)
+			}
 			return nil, err
 		}
 		docs = append(docs, resp.Items...)
@@ -536,7 +618,14 @@ func (c *Client) ListDocuments(ctx context.Context, storeName string) ([]*genai.
 }
 
 func (c *Client) GetDocument(ctx context.Context, name string) (*genai.Document, error) {
-	return c.client.FileSearchStores.Documents.Get(ctx, name, nil)
+	doc, err := c.client.FileSearchStores.Documents.Get(ctx, name, nil)
+	if err != nil {
+		if isResourceMissingError(err) {
+			c.invalidateDocumentCache(name, true)
+		}
+		return nil, err
+	}
+	return doc, nil
 }
 
 func (c *Client) DeleteDocument(ctx context.Context, name string, force bool) error {
@@ -546,25 +635,19 @@ func (c *Client) DeleteDocument(ctx context.Context, name string, force bool) er
 		*cfg.Force = true
 	}
 	if err := c.client.FileSearchStores.Documents.Delete(ctx, name, cfg); err != nil {
+		if isResourceMissingError(err) {
+			c.invalidateDocumentCache(name, true)
+		}
 		return err
 	}
-	if c.cache != nil {
-		if idx := strings.Index(name, constants.DocumentResourcePrefix); idx > 0 {
-			storeID := name[:idx]
-			c.cache.invalidate("list:docs:"+storeID, "names:docs:"+storeID, "list:stores")
-		} else {
-			c.cache.invalidatePrefix("list:docs:")
-			c.cache.invalidatePrefix("names:docs:")
-			c.cache.invalidate("list:stores")
-		}
-	}
+	c.invalidateDocumentCache(name, false)
 	return nil
 }
 
 func (c *Client) DeleteFile(ctx context.Context, name string) error {
 	_, err := c.client.Files.Delete(ctx, name, nil)
-	if err == nil && c.cache != nil {
-		c.cache.invalidate("list:files", "names:files")
+	if err == nil || isResourceMissingError(err) {
+		c.invalidateFileCache()
 	}
 	return err
 }
@@ -580,7 +663,14 @@ func (c *Client) Query(ctx context.Context, text string, storeName string, model
 		config = &genai.GenerateContentConfig{Tools: []*genai.Tool{{FileSearch: fs}}}
 	}
 
-	return c.client.Models.GenerateContent(ctx, modelName, genai.Text(text), config)
+	resp, err := c.client.Models.GenerateContent(ctx, modelName, genai.Text(text), config)
+	if err != nil {
+		if storeName != "" && isResourceMissingError(err) && !isLikelyModelError(modelName, storeName, err) {
+			c.invalidateStoreCache(storeName)
+		}
+		return nil, err
+	}
+	return resp, nil
 }
 
 // GetOperation retrieves the status of a long-running operation.
