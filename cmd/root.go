@@ -25,6 +25,8 @@ var (
 	quiet        bool
 	verbose      bool
 	debug        bool
+	noCache      bool
+	cacheDir     string
 
 	// Build info - set by main package
 	Version = "dev"
@@ -51,9 +53,12 @@ func init() {
 	rootCmd.PersistentFlags().BoolVarP(&quiet, "quiet", "q", false, "Suppress progress indicators")
 	rootCmd.PersistentFlags().BoolVarP(&verbose, "verbose", "v", false, "Enable verbose output")
 	rootCmd.PersistentFlags().BoolVar(&debug, "debug", false, "Enable debug output (JSON)")
+	rootCmd.PersistentFlags().BoolVar(&noCache, "no-cache", false, "Bypass resource/name cache")
+	rootCmd.PersistentFlags().StringVar(&cacheDir, "cache-dir", "", "Directory for file-backed resource/name cache")
 
 	viper.BindPFlag("api_key", rootCmd.PersistentFlags().Lookup("api-key"))
 	viper.BindPFlag("api_key_env", rootCmd.PersistentFlags().Lookup("api-key-env"))
+	viper.BindPFlag("cache_dir", rootCmd.PersistentFlags().Lookup("cache-dir"))
 }
 
 var globalCompleter *completion.Completer
@@ -130,11 +135,18 @@ func initConfig() {
 	// Set defaults
 	viper.SetDefault("completion_enabled", true)
 	viper.SetDefault("completion_cache_ttl", "300s")
+	viper.SetDefault("cache_enabled", true)
+	viper.SetDefault("name_cache_ttl", "1h")
+	viper.SetDefault("list_cache_ttl", "60s")
 	viper.SetDefault("mcp_tools", "all")
 
 	// Bind environment variables
 	viper.BindEnv("api_key", "GOOGLE_API_KEY", "GEMINI_API_KEY")
 	viper.BindEnv("mcp_tools", "MCP_TOOLS")
+	viper.BindEnv("cache_enabled", "CACHE_ENABLED")
+	viper.BindEnv("cache_dir", "CACHE_DIR")
+	viper.BindEnv("name_cache_ttl", "NAME_CACHE_TTL")
+	viper.BindEnv("list_cache_ttl", "LIST_CACHE_TTL")
 	viper.BindEnv("completion_enabled", "COMPLETION_ENABLED")
 	viper.BindEnv("completion_cache_ttl", "COMPLETION_CACHE_TTL")
 
@@ -159,12 +171,21 @@ func getAPIKey() (string, error) {
 	return key, nil
 }
 
+func getCacheConfig() gemini.CacheConfig {
+	return gemini.CacheConfig{
+		Enabled: viper.GetBool("cache_enabled") && !noCache,
+		Dir:     viper.GetString("cache_dir"),
+		NameTTL: viper.GetDuration("name_cache_ttl"),
+		ListTTL: viper.GetDuration("list_cache_ttl"),
+	}
+}
+
 func getClient(ctx context.Context) (*gemini.Client, error) {
 	key, err := getAPIKey()
 	if err != nil {
 		return nil, err
 	}
-	return gemini.NewClient(ctx, key, nil)
+	return gemini.NewClientWithCache(ctx, key, nil, getCacheConfig())
 }
 
 // printOutput handles formatting and printing of results
