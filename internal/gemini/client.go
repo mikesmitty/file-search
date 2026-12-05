@@ -445,18 +445,79 @@ func (c *Client) DeleteFile(ctx context.Context, name string) error {
 	return err
 }
 
-func (c *Client) Query(ctx context.Context, text string, storeName string, modelName string, metadataFilter string) (*genai.GenerateContentResponse, error) {
-	var config *genai.GenerateContentConfig
+type QueryOptions struct {
+	StoreName      string
+	ModelName      string
+	MetadataFilter string
+	ThinkingLevel  string
+}
 
-	if storeName != "" {
-		fs := &genai.FileSearch{FileSearchStoreNames: []string{storeName}}
-		if metadataFilter != "" {
-			fs.MetadataFilter = metadataFilter
-		}
-		config = &genai.GenerateContentConfig{Tools: []*genai.Tool{{FileSearch: fs}}}
+func (c *Client) Query(ctx context.Context, text string, storeName string, modelName string, metadataFilter string) (*genai.GenerateContentResponse, error) {
+	return c.QueryWithOptions(ctx, text, &QueryOptions{
+		StoreName:      storeName,
+		ModelName:      modelName,
+		MetadataFilter: metadataFilter,
+	})
+}
+
+func (c *Client) QueryWithOptions(ctx context.Context, text string, opts *QueryOptions) (*genai.GenerateContentResponse, error) {
+	if opts == nil {
+		opts = &QueryOptions{}
 	}
 
-	return c.client.Models.GenerateContent(ctx, modelName, genai.Text(text), config)
+	modelName := opts.ModelName
+	if modelName == "" {
+		modelName = constants.DefaultModel
+	}
+
+	var config *genai.GenerateContentConfig
+	ensureConfig := func() *genai.GenerateContentConfig {
+		if config == nil {
+			config = &genai.GenerateContentConfig{}
+		}
+		return config
+	}
+
+	if opts.StoreName != "" {
+		fs := &genai.FileSearch{FileSearchStoreNames: []string{opts.StoreName}}
+		if opts.MetadataFilter != "" {
+			fs.MetadataFilter = opts.MetadataFilter
+		}
+		ensureConfig().Tools = []*genai.Tool{{FileSearch: fs}}
+	}
+
+	if opts.ThinkingLevel != "" {
+		level, err := constants.NormalizeThinkingLevel(opts.ThinkingLevel)
+		if err != nil {
+			return nil, err
+		}
+		if level != "" {
+			ensureConfig().ThinkingConfig = &genai.ThinkingConfig{
+				ThinkingLevel: genai.ThinkingLevel(level),
+			}
+		}
+	}
+
+	resp, err := c.client.Models.GenerateContent(ctx, modelName, genai.Text(text), config)
+	if err != nil {
+		return nil, wrapModelNotFoundError(modelName, err)
+	}
+	return resp, nil
+}
+
+func wrapModelNotFoundError(modelName string, err error) error {
+	if err == nil {
+		return nil
+	}
+	msg := err.Error()
+	isNotFound := strings.Contains(msg, "Error 404") || strings.Contains(msg, "NOT_FOUND")
+	mentionsModel := strings.Contains(strings.ToLower(msg), "model") ||
+		(modelName != "" && strings.Contains(msg, modelName)) ||
+		strings.Contains(msg, "no longer available")
+	if isNotFound && mentionsModel {
+		return fmt.Errorf("%w\nHint: model %q may be unavailable or deprecated; override via --model, QUERY_MODEL, query_model in ~/.file-search.yaml, or the MCP 'model' parameter (e.g., gemini-4-hydrogen)", err, modelName)
+	}
+	return err
 }
 
 // GetOperation retrieves the status of a long-running operation.
