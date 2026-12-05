@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"reflect"
 	"testing"
 
@@ -338,4 +339,70 @@ func TestListDocumentsHandler_OutputFormat(t *testing.T) {
 	if !ok || len(documentsArray) == 0 {
 		t.Errorf("Expected 'documents' to be a non-empty array, got: %s", textContent.Text)
 	}
+}
+
+func TestUploadFileHandler_ChunkingOptions(t *testing.T) {
+	t.Run("passes chunking options to UploadFile", func(t *testing.T) {
+		var gotOpts *gemini.UploadFileOptions
+		mockClient := &MockGeminiClient{
+			ResolveStoreNameFunc: func(ctx context.Context, nameOrID string) (string, error) {
+				return "fileSearchStores/store-1", nil
+			},
+			UploadFileFunc: func(ctx context.Context, path string, opts *gemini.UploadFileOptions) (*genai.File, error) {
+				gotOpts = opts
+				return nil, nil
+			},
+		}
+
+		handler := makeUploadFileHandler(mockClient)
+		req := mcp.CallToolRequest{
+			Params: mcp.CallToolParams{
+				Name: "upload_file",
+				Arguments: map[string]interface{}{
+					"path":             "/tmp/doc.pdf",
+					"store_name":       "my-store",
+					"max_chunk_tokens": float64(512),
+					"chunk_overlap":    float64(64),
+				},
+			},
+		}
+
+		res, err := handler(context.Background(), req)
+		if err != nil {
+			t.Fatalf("Handler returned error: %v", err)
+		}
+		if res.IsError {
+			t.Fatalf("Handler returned tool error: %v", res.Content)
+		}
+		if gotOpts.MaxChunkTokens != 512 {
+			t.Errorf("MaxChunkTokens = %d, want 512", gotOpts.MaxChunkTokens)
+		}
+		if gotOpts.ChunkOverlap != 64 {
+			t.Errorf("ChunkOverlap = %d, want 64", gotOpts.ChunkOverlap)
+		}
+	})
+
+	t.Run("rejects negative or non-integer chunking options", func(t *testing.T) {
+		handler := makeUploadFileHandler(&MockGeminiClient{})
+		for _, badArgs := range []map[string]interface{}{
+			{"path": "/tmp/doc.pdf", "max_chunk_tokens": float64(-1)},
+			{"path": "/tmp/doc.pdf", "chunk_overlap": float64(12.5)},
+			{"path": "/tmp/doc.pdf", "max_chunk_tokens": math.Inf(1)},
+			{"path": "/tmp/doc.pdf", "max_chunk_tokens": float64(math.MaxInt32) + 1},
+			{"path": "/tmp/doc.pdf", "max_chunk_tokens": "512"},
+		} {
+			res, err := handler(context.Background(), mcp.CallToolRequest{
+				Params: mcp.CallToolParams{
+					Name:      "upload_file",
+					Arguments: badArgs,
+				},
+			})
+			if err != nil {
+				t.Fatalf("Handler returned error: %v", err)
+			}
+			if !res.IsError {
+				t.Errorf("expected tool error for args %v", badArgs)
+			}
+		}
+	})
 }
