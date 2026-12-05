@@ -7,6 +7,13 @@
 # - Command flag: --api-key
 # api_key: "your-api-key-here"
 
+# MCP Query Output Format (optional)
+# Format returned by query_knowledge_base: "raw" (default), "text", or "compact"
+# You can also set via:
+# - Environment variable: QUERY_FORMAT=text
+# - Command flag: file-search mcp --query-format text
+# query_format: "text"
+
 # MCP Server Configuration
 # Configure which tools are available in the MCP server
 # Default: ["query_knowledge_base"]
