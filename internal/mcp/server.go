@@ -81,6 +81,9 @@ func NewServer(client GeminiClient, enabledTools []string) *server.MCPServer {
 			mcp.WithDescription("Create a new File Search Store."),
 			mcp.WithString("display_name", mcp.Required(), mcp.Description("The human-readable name for the new store.")),
 		), func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			if errRes := requireClient(client); errRes != nil {
+				return errRes, nil
+			}
 			args, ok := request.Params.Arguments.(map[string]interface{})
 			if !ok {
 				return mcp.NewToolResultError("arguments must be a map"), nil
@@ -109,6 +112,9 @@ func NewServer(client GeminiClient, enabledTools []string) *server.MCPServer {
 			mcp.WithString("store_name", mcp.Required(), mcp.Description("The resource name or display name of the store to delete.")),
 			mcp.WithBoolean("force", mcp.Description("Force delete even if the store contains documents.")),
 		), func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			if errRes := requireClient(client); errRes != nil {
+				return errRes, nil
+			}
 			args, ok := request.Params.Arguments.(map[string]interface{})
 			if !ok {
 				return mcp.NewToolResultError("arguments must be a map"), nil
@@ -140,6 +146,9 @@ func NewServer(client GeminiClient, enabledTools []string) *server.MCPServer {
 			mcp.WithString("file_name", mcp.Required(), mcp.Description("The resource name or display name of the file to import.")),
 			mcp.WithString("store_name", mcp.Required(), mcp.Description("The resource name or display name of the store to import into.")),
 		), func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			if errRes := requireClient(client); errRes != nil {
+				return errRes, nil
+			}
 			args, ok := request.Params.Arguments.(map[string]interface{})
 			if !ok {
 				return mcp.NewToolResultError("arguments must be a map"), nil
@@ -205,6 +214,9 @@ func NewServer(client GeminiClient, enabledTools []string) *server.MCPServer {
 			mcp.WithDescription("Delete a file from the Gemini Files API."),
 			mcp.WithString("file_name", mcp.Required(), mcp.Description("The resource name or display name of the file to delete.")),
 		), func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			if errRes := requireClient(client); errRes != nil {
+				return errRes, nil
+			}
 			args, ok := request.Params.Arguments.(map[string]interface{})
 			if !ok {
 				return mcp.NewToolResultError("arguments must be a map"), nil
@@ -235,6 +247,9 @@ func NewServer(client GeminiClient, enabledTools []string) *server.MCPServer {
 			mcp.WithString("document_name", mcp.Required(), mcp.Description("The resource name or display name of the document.")),
 			mcp.WithBoolean("force", mcp.Description("Force delete even if the document contains chunks.")),
 		), func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			if errRes := requireClient(client); errRes != nil {
+				return errRes, nil
+			}
 			args, ok := request.Params.Arguments.(map[string]interface{})
 			if !ok {
 				return mcp.NewToolResultError("arguments must be a map"), nil
@@ -270,6 +285,14 @@ func NewServer(client GeminiClient, enabledTools []string) *server.MCPServer {
 	}
 
 	return s
+}
+
+// requireClient returns a tool error if the Gemini client is not configured.
+func requireClient(client GeminiClient) *mcp.CallToolResult {
+	if client == nil {
+		return mcp.NewToolResultError("Gemini API key not configured. Please set GEMINI_API_KEY environment variable.")
+	}
+	return nil
 }
 
 // Helper to get string argument
@@ -408,6 +431,9 @@ func makeListDocumentsHandler(client GeminiClient) func(ctx context.Context, req
 
 func makeUploadFileHandler(client GeminiClient) func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	return func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		if errRes := requireClient(client); errRes != nil {
+			return errRes, nil
+		}
 		args, ok := request.Params.Arguments.(map[string]interface{})
 		if !ok {
 			return mcp.NewToolResultError("arguments must be a map"), nil

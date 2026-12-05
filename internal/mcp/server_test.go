@@ -339,3 +339,32 @@ func TestListDocumentsHandler_OutputFormat(t *testing.T) {
 		t.Errorf("Expected 'documents' to be a non-empty array, got: %s", textContent.Text)
 	}
 }
+
+func TestHandlers_NilClient(t *testing.T) {
+	s := NewServer(nil, []string{"all"})
+
+	tools := []string{
+		"create_store",
+		"delete_store",
+		"import_file_to_store",
+		"upload_file",
+		"delete_file",
+		"delete_document",
+	}
+
+	for _, name := range tools {
+		t.Run(name, func(t *testing.T) {
+			tool := s.GetTool(name)
+			if tool == nil {
+				t.Fatalf("tool %s not registered", name)
+			}
+			res, err := tool.Handler(context.Background(), mcp.CallToolRequest{})
+			if err != nil {
+				t.Fatalf("Handler returned unexpected error: %v", err)
+			}
+			if !res.IsError {
+				t.Errorf("expected tool error for nil client on %s", name)
+			}
+		})
+	}
+}
