@@ -17,7 +17,7 @@ type MockGeminiClient struct {
 	ListFilesFunc           func(ctx context.Context) ([]*genai.File, error)
 	ResolveStoreNameFunc    func(ctx context.Context, nameOrID string) (string, error)
 	ListDocumentsFunc       func(ctx context.Context, storeID string) ([]*genai.Document, error)
-	CreateStoreFunc         func(ctx context.Context, displayName string) (*genai.FileSearchStore, error)
+	CreateStoreFunc         func(ctx context.Context, displayName string, embeddingModel string) (*genai.FileSearchStore, error)
 	DeleteStoreFunc         func(ctx context.Context, name string, force bool) error
 	ResolveFileNameFunc     func(ctx context.Context, nameOrID string) (string, error)
 	ImportFileFunc          func(ctx context.Context, fileID, storeID string, opts *gemini.ImportFileOptions) error
@@ -41,8 +41,8 @@ func (m *MockGeminiClient) ResolveStoreName(ctx context.Context, nameOrID string
 func (m *MockGeminiClient) ListDocuments(ctx context.Context, storeID string) ([]*genai.Document, error) {
 	return m.ListDocumentsFunc(ctx, storeID)
 }
-func (m *MockGeminiClient) CreateStore(ctx context.Context, displayName string) (*genai.FileSearchStore, error) {
-	return m.CreateStoreFunc(ctx, displayName)
+func (m *MockGeminiClient) CreateStore(ctx context.Context, displayName string, embeddingModel string) (*genai.FileSearchStore, error) {
+	return m.CreateStoreFunc(ctx, displayName, embeddingModel)
 }
 func (m *MockGeminiClient) DeleteStore(ctx context.Context, name string, force bool) error {
 	return m.DeleteStoreFunc(ctx, name, force)
@@ -337,5 +337,76 @@ func TestListDocumentsHandler_OutputFormat(t *testing.T) {
 	documentsArray, ok := documents.([]interface{})
 	if !ok || len(documentsArray) == 0 {
 		t.Errorf("Expected 'documents' to be a non-empty array, got: %s", textContent.Text)
+	}
+}
+
+func TestCreateStore_EmbeddingModel(t *testing.T) {
+	tests := []struct {
+		name               string
+		defaultModel       string
+		argModel           string
+		wantEmbeddingModel string
+	}{
+		{
+			name:               "no default and no arg",
+			defaultModel:       "",
+			argModel:           "",
+			wantEmbeddingModel: "",
+		},
+		{
+			name:               "configured default used when arg omitted",
+			defaultModel:       "models/gemini-embedding-2",
+			argModel:           "",
+			wantEmbeddingModel: "models/gemini-embedding-2",
+		},
+		{
+			name:               "explicit arg overrides default",
+			defaultModel:       "models/gemini-embedding-001",
+			argModel:           "models/gemini-embedding-2",
+			wantEmbeddingModel: "models/gemini-embedding-2",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var gotModel string
+			mockClient := &MockGeminiClient{
+				CreateStoreFunc: func(ctx context.Context, displayName string, embeddingModel string) (*genai.FileSearchStore, error) {
+					gotModel = embeddingModel
+					return &genai.FileSearchStore{Name: "fileSearchStores/test", DisplayName: displayName}, nil
+				},
+			}
+
+			s := NewServerWithConfig(mockClient, []string{"create_store"}, ServerConfig{
+				DefaultEmbeddingModel: tt.defaultModel,
+			})
+
+			tool := s.GetTool("create_store")
+			if tool == nil {
+				t.Fatalf("create_store tool not registered")
+			}
+
+			args := map[string]interface{}{"display_name": "test-store"}
+			if tt.argModel != "" {
+				args["embedding_model"] = tt.argModel
+			}
+			req := mcp.CallToolRequest{
+				Params: mcp.CallToolParams{
+					Name:      "create_store",
+					Arguments: args,
+				},
+			}
+
+			res, err := tool.Handler(context.Background(), req)
+			if err != nil {
+				t.Fatalf("Handler returned error: %v", err)
+			}
+			if res.IsError {
+				t.Fatalf("Handler returned tool error: %v", res.Content)
+			}
+			if gotModel != tt.wantEmbeddingModel {
+				t.Errorf("got embeddingModel %q, want %q", gotModel, tt.wantEmbeddingModel)
+			}
+		})
 	}
 }

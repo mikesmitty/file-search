@@ -7,6 +7,15 @@
 # - Command flag: --api-key
 # api_key: "your-api-key-here"
 
+# Embedding Model Configuration (optional)
+# Override the default embedding model used when creating new File Search Stores
+# (e.g., "models/gemini-embedding-2" for multimodal text + image indexing).
+# If unset, the Gemini File Search API uses its default text-only model.
+# You can also set via:
+# - Environment variable: EMBEDDING_MODEL=models/gemini-embedding-2
+# - Command flag: --embedding-model models/gemini-embedding-2
+# embedding_model: "models/gemini-embedding-2"
+
 # MCP Server Configuration
 # Configure which tools are available in the MCP server
 # Default: ["query_knowledge_base"]
