@@ -5,7 +5,9 @@ import (
 	"strings"
 
 	"github.com/mikesmitty/file-search/internal/constants"
+	"github.com/mikesmitty/file-search/internal/gemini"
 	"github.com/spf13/cobra"
+	"github.com/spf13/viper"
 )
 
 var queryCmd = &cobra.Command{
@@ -31,13 +33,26 @@ var queryCmd = &cobra.Command{
 		}
 
 		if queryModel == "" {
+			queryModel = viper.GetString("query_model")
+		}
+		if queryModel == "" {
 			queryModel = constants.DefaultModel
+		}
+
+		thinkingLevel := queryThinkingLevel
+		if thinkingLevel == "" {
+			thinkingLevel = viper.GetString("thinking_level")
 		}
 
 		// Join all arguments to form the query string
 		queryString := strings.Join(args, " ")
 
-		resp, err := client.Query(ctx, queryString, storeID, queryModel, queryMetadataFilter)
+		resp, err := client.QueryWithOptions(ctx, queryString, &gemini.QueryOptions{
+			StoreName:      storeID,
+			ModelName:      queryModel,
+			MetadataFilter: queryMetadataFilter,
+			ThinkingLevel:  thinkingLevel,
+		})
 		if err != nil {
 			return err
 		}
@@ -50,6 +65,7 @@ var (
 	queryStoreID        string
 	queryModel          string
 	queryMetadataFilter string
+	queryThinkingLevel  string
 )
 
 func init() {
@@ -57,8 +73,9 @@ func init() {
 
 	queryCmd.Flags().StringVar(&queryStoreName, "store", "", "Store display name (optional)")
 	queryCmd.Flags().StringVar(&queryStoreID, "store-id", "", "Store resource ID (optional, "+constants.StoreResourcePrefix+"xxx)")
-	queryCmd.Flags().StringVar(&queryModel, "model", constants.DefaultModel, "Model name")
+	queryCmd.Flags().StringVar(&queryModel, "model", "", "Model name (default: "+constants.DefaultModel+")")
 	queryCmd.Flags().StringVar(&queryMetadataFilter, "metadata-filter", "", "Metadata filter expression (optional)")
+	queryCmd.Flags().StringVar(&queryThinkingLevel, "thinking-level", "", "Thinking level: minimal, low, medium, high (optional)")
 	queryCmd.RegisterFlagCompletionFunc("store", func(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
 		return getCompleter().GetStoreNames(), cobra.ShellCompDirectiveNoFileComp
 	})
