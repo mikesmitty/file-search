@@ -2,8 +2,11 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/mikesmitty/file-search/internal/constants"
@@ -25,7 +28,13 @@ func init() {
 		Aliases: []string{"ls"},
 		Short:   "List uploaded files",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			ctx := context.Background()
+			ic := newInterruptController(context.Background(), func(msg string) {
+				if !quiet && outputFormat != "json" {
+					fmt.Fprintf(os.Stderr, "\n%s\n", msg)
+				}
+			})
+			defer ic.Close()
+			ctx := ic.Context()
 			client, err := getClient(ctx)
 			if err != nil {
 				return err
@@ -48,7 +57,13 @@ func init() {
 			return getCompleter().GetFileNames(), cobra.ShellCompDirectiveNoFileComp
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
-			ctx := context.Background()
+			ic := newInterruptController(context.Background(), func(msg string) {
+				if !quiet && outputFormat != "json" {
+					fmt.Fprintf(os.Stderr, "\n%s\n", msg)
+				}
+			})
+			defer ic.Close()
+			ctx := ic.Context()
 			client, err := getClient(ctx)
 			if err != nil {
 				return err
@@ -79,7 +94,13 @@ func init() {
 			return getCompleter().GetFileNames(), cobra.ShellCompDirectiveNoFileComp
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
-			ctx := context.Background()
+			ic := newInterruptController(context.Background(), func(msg string) {
+				if !quiet && outputFormat != "json" {
+					fmt.Fprintf(os.Stderr, "\n%s\n", msg)
+				}
+			})
+			defer ic.Close()
+			ctx := ic.Context()
 			client, err := getClient(ctx)
 			if err != nil {
 				return err
@@ -118,7 +139,13 @@ func init() {
 		Short: "Upload and import files",
 		Args:  cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			ctx := context.Background()
+			ic := newInterruptController(context.Background(), func(msg string) {
+				if !quiet && outputFormat != "json" {
+					fmt.Fprintf(os.Stderr, "\n%s\n", msg)
+				}
+			})
+			defer ic.Close()
+			ctx := ic.Context()
 			client, err := getClient(ctx)
 			if err != nil {
 				return err
@@ -174,7 +201,11 @@ func init() {
 			// Define the progress callback
 			onProgress := func(current, total int, file string, err error) {
 				if err != nil {
-					fmt.Printf("[%d/%d] ✗ Failed: %s (%v)\n", current, total, filepath.Base(file), err)
+					if errors.Is(err, context.Canceled) {
+						fmt.Printf("[%d/%d] ⊘ Cancelled: %s\n", current, total, filepath.Base(file))
+					} else {
+						fmt.Printf("[%d/%d] ✗ Failed: %s (%v)\n", current, total, filepath.Base(file), err)
+					}
 				} else {
 					fmt.Printf("[%d/%d] ✓ Finished: %s\n", current, total, filepath.Base(file))
 				}
@@ -182,17 +213,37 @@ func init() {
 
 			// Process files using the batch processor
 			batchResult := processBatch(ctx, args, processor, &BatchOptions{
-				Concurrency: uploadConcurrency,
-				Quiet:       quiet,
-				OnProgress:  onProgress,
+				Concurrency:  uploadConcurrency,
+				Quiet:        quiet || outputFormat == "json",
+				OnProgress:   onProgress,
+				StopStarting: ic.StopStarting(),
 			})
 
+			var cancelledFiles, failedFiles []string
+			for f, err := range batchResult.Failed {
+				if errors.Is(err, context.Canceled) {
+					cancelledFiles = append(cancelledFiles, f)
+				} else {
+					failedFiles = append(failedFiles, f)
+				}
+			}
+			sort.Strings(cancelledFiles)
+			sort.Strings(failedFiles)
+			skippedFiles := append([]string(nil), batchResult.Skipped...)
+			sort.Strings(skippedFiles)
+
 			// Print summary
-			if !quiet {
-				if len(args) > 1 { // Only print summary if multiple files were processed
+			if !quiet && outputFormat != "json" {
+				if len(args) > 1 || ic.Interrupted() {
 					fmt.Printf("\n\nSummary:\n")
 					fmt.Printf("  ✓ Succeeded: %d\n", len(batchResult.Succeeded))
-					fmt.Printf("  ✗ Failed: %d\n", len(batchResult.Failed))
+					if len(cancelledFiles) > 0 {
+						fmt.Printf("  ⊘ Cancelled: %d\n", len(cancelledFiles))
+					}
+					if len(skippedFiles) > 0 {
+						fmt.Printf("  ⏭ Skipped: %d\n", len(skippedFiles))
+					}
+					fmt.Printf("  ✗ Failed: %d\n", len(failedFiles))
 				}
 			}
 
@@ -202,25 +253,50 @@ func init() {
 				jsonResult["total"] = batchResult.Total
 				jsonResult["succeeded"] = len(batchResult.Succeeded)
 				jsonResult["failed"] = len(batchResult.Failed)
+				jsonResult["cancelled"] = len(cancelledFiles)
+				jsonResult["skipped"] = len(skippedFiles)
 
 				filesSummary := make([]map[string]interface{}, 0, batchResult.Total)
 				for _, f := range batchResult.Succeeded {
 					filesSummary = append(filesSummary, map[string]interface{}{"file": f, "status": "success"})
 				}
-				for f, err := range batchResult.Failed {
-					filesSummary = append(filesSummary, map[string]interface{}{"file": f, "status": "failed", "error": err.Error()})
+				for _, f := range cancelledFiles {
+					filesSummary = append(filesSummary, map[string]interface{}{"file": f, "status": "cancelled", "error": batchResult.Failed[f].Error()})
+				}
+				for _, f := range skippedFiles {
+					filesSummary = append(filesSummary, map[string]interface{}{"file": f, "status": "skipped"})
+				}
+				for _, f := range failedFiles {
+					filesSummary = append(filesSummary, map[string]interface{}{"file": f, "status": "failed", "error": batchResult.Failed[f].Error()})
 				}
 				jsonResult["files"] = filesSummary
 				return printOutput(jsonResult, "json")
 
 			} else { // Text output
-				if len(batchResult.Failed) > 0 {
-					if !quiet {
-						fmt.Printf("\nFailed files:\n")
-						for f, err := range batchResult.Failed {
-							fmt.Printf("  - %s: %v\n", f, err)
+				if !quiet {
+					if len(cancelledFiles) > 0 {
+						fmt.Printf("\nCancelled files:\n")
+						for _, f := range cancelledFiles {
+							fmt.Printf("  - %s\n", f)
 						}
 					}
+					if len(skippedFiles) > 0 {
+						fmt.Printf("\nSkipped files:\n")
+						for _, f := range skippedFiles {
+							fmt.Printf("  - %s\n", f)
+						}
+					}
+					if len(failedFiles) > 0 {
+						fmt.Printf("\nFailed files:\n")
+						for _, f := range failedFiles {
+							fmt.Printf("  - %s: %v\n", f, batchResult.Failed[f])
+						}
+					}
+				}
+				if ic.Interrupted() && (len(skippedFiles) > 0 || len(cancelledFiles) > 0) {
+					return fmt.Errorf("upload interrupted")
+				}
+				if len(batchResult.Failed) > 0 {
 					return fmt.Errorf("some files failed to upload")
 				}
 				if !quiet && len(args) == 1 && len(batchResult.Succeeded) == 1 {

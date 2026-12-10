@@ -7,16 +7,32 @@ import (
 
 // BatchOptions provides configuration for batch processing.
 type BatchOptions struct {
-	Concurrency int // Number of parallel operations (default: 5)
-	Quiet       bool
-	OnProgress  func(current, total int, file string, err error)
+	Concurrency  int // Number of parallel operations (default: 5)
+	Quiet        bool
+	OnProgress   func(current, total int, file string, err error)
+	StopStarting <-chan struct{} // When closed, stop launching new files (let in-flight finish)
 }
 
 // BatchResult holds the outcome of a batch processing operation.
 type BatchResult struct {
 	Succeeded []string
 	Failed    map[string]error
+	Skipped   []string
 	Total     int
+}
+
+func isStopping(ctx context.Context, stopStarting <-chan struct{}) bool {
+	if ctx.Err() != nil {
+		return true
+	}
+	if stopStarting != nil {
+		select {
+		case <-stopStarting:
+			return true
+		default:
+		}
+	}
+	return false
 }
 
 // processBatch processes a slice of files concurrently.
@@ -27,6 +43,7 @@ func processBatch(ctx context.Context, files []string, processor func(ctx contex
 	result := &BatchResult{
 		Succeeded: make([]string, 0),
 		Failed:    make(map[string]error),
+		Skipped:   make([]string, 0),
 		Total:     len(files),
 	}
 
@@ -50,7 +67,33 @@ func processBatch(ctx context.Context, files []string, processor func(ctx contex
 	)
 
 	for _, file := range files {
-		inProgress <- struct{}{} // Acquire a slot
+		if isStopping(ctx, opts.StopStarting) {
+			mu.Lock()
+			result.Skipped = append(result.Skipped, file)
+			mu.Unlock()
+			continue
+		}
+
+		select {
+		case inProgress <- struct{}{}: // Acquire a slot
+			if isStopping(ctx, opts.StopStarting) {
+				<-inProgress
+				mu.Lock()
+				result.Skipped = append(result.Skipped, file)
+				mu.Unlock()
+				continue
+			}
+		case <-ctx.Done():
+			mu.Lock()
+			result.Skipped = append(result.Skipped, file)
+			mu.Unlock()
+			continue
+		case <-opts.StopStarting:
+			mu.Lock()
+			result.Skipped = append(result.Skipped, file)
+			mu.Unlock()
+			continue
+		}
 
 		wg.Add(1)
 		go func(f string) {
