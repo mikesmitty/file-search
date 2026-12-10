@@ -1,7 +1,12 @@
 package gemini
 
 import (
+	"context"
 	"encoding/json"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -653,5 +658,98 @@ func TestOperationStatusFailedState(t *testing.T) {
 				t.Errorf("Expected Done=%v, got %v", tt.expectDone, tt.status.Done)
 			}
 		})
+	}
+}
+
+type testRoundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f testRoundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
+}
+
+func TestFormatOperationError(t *testing.T) {
+	if got := formatOperationError(map[string]any{"code": 3, "message": "corrupt pdf"}); got != "code 3: corrupt pdf" {
+		t.Errorf("got %q, want %q", got, "code 3: corrupt pdf")
+	}
+	if got := formatOperationError(map[string]any{"message": "indexing failed"}); got != "indexing failed" {
+		t.Errorf("got %q, want %q", got, "indexing failed")
+	}
+	if got := formatOperationError(map[string]any{"code": 13}); !strings.Contains(got, "13") {
+		t.Errorf("expected fallback string containing code, got %q", got)
+	}
+}
+
+func TestImportFile_ReturnsOperationError(t *testing.T) {
+	ctx := context.Background()
+	httpClient := &http.Client{
+		Transport: testRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+			body := `{"name":"fileSearchStores/s1/operations/op1","done":true,"error":{"code":3,"message":"invalid document"}}`
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(body)),
+			}, nil
+		}),
+	}
+	client, err := NewClient(ctx, "test-key", httpClient)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+
+	err = client.ImportFile(ctx, "files/f1", "fileSearchStores/s1", &ImportFileOptions{Quiet: true})
+	if err == nil {
+		t.Fatal("expected error when import operation completes with error, got nil")
+	}
+	if !strings.Contains(err.Error(), "invalid document") {
+		t.Errorf("expected error to contain operation message, got: %v", err)
+	}
+}
+
+func TestUploadFile_ReturnsOperationError(t *testing.T) {
+	ctx := context.Background()
+	tmpFile := filepath.Join(t.TempDir(), "test.txt")
+	if err := os.WriteFile(tmpFile, []byte("hello world"), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	httpClient := &http.Client{
+		Transport: testRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if r.Header.Get("X-Goog-Upload-Command") == "start" {
+				h := make(http.Header)
+				h.Set("Content-Type", "application/json")
+				h.Set("X-Goog-Upload-URL", "https://generativelanguage.googleapis.com/upload/v1beta/session-1")
+				h.Set("X-Goog-Upload-Status", "active")
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     h,
+					Body:       io.NopCloser(strings.NewReader(`{}`)),
+				}, nil
+			}
+			body := `{"name":"fileSearchStores/s1/operations/op1","done":true,"error":{"code":13,"message":"indexing failed"}}`
+			h := make(http.Header)
+			h.Set("Content-Type", "application/json")
+			h.Set("X-Goog-Upload-Status", "final")
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     h,
+				Body:       io.NopCloser(strings.NewReader(body)),
+			}, nil
+		}),
+	}
+	client, err := NewClient(ctx, "test-key", httpClient)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+
+	_, err = client.UploadFile(ctx, tmpFile, &UploadFileOptions{
+		StoreName: "fileSearchStores/s1",
+		MIMEType:  "text/plain",
+		Quiet:     true,
+	})
+	if err == nil {
+		t.Fatal("expected error when upload operation completes with error, got nil")
+	}
+	if !strings.Contains(err.Error(), "indexing failed") {
+		t.Errorf("expected error to contain operation message, got: %v", err)
 	}
 }
