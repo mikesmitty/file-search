@@ -320,6 +320,12 @@ func (c *Client) UploadFile(ctx context.Context, path string, opts *UploadFileOp
 				return nil, err
 			}
 		}
+		if op.Error != nil {
+			if !opts.Quiet {
+				fmt.Println()
+			}
+			return nil, fmt.Errorf("upload operation failed: %s", formatOperationError(op.Error))
+		}
 		if !opts.Quiet {
 			fmt.Println("\n✓ Upload and index complete.")
 		}
@@ -378,6 +384,12 @@ func (c *Client) ImportFile(ctx context.Context, fileID, storeID string, opts *I
 			}
 			return err
 		}
+	}
+	if op.Error != nil {
+		if !opts.Quiet {
+			fmt.Println()
+		}
+		return fmt.Errorf("import operation failed: %s", formatOperationError(op.Error))
 	}
 	if !opts.Quiet {
 		fmt.Println("\n✓ Import complete.")
@@ -516,6 +528,16 @@ func (c *Client) getImportOperation(ctx context.Context, operationName string) (
 	}
 
 	return status, nil
+}
+
+func formatOperationError(opErr map[string]any) string {
+	if msg, ok := opErr["message"].(string); ok && msg != "" {
+		if code, ok := opErr["code"]; ok {
+			return fmt.Sprintf("code %v: %s", code, msg)
+		}
+		return msg
+	}
+	return fmt.Sprintf("%v", opErr)
 }
 
 func (c *Client) getUploadOperation(ctx context.Context, operationName string) (*OperationStatus, error) {
