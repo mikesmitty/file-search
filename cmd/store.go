@@ -7,6 +7,7 @@ import (
 	"github.com/mikesmitty/file-search/internal/constants"
 	"github.com/mikesmitty/file-search/internal/gemini"
 	"github.com/spf13/cobra"
+	"github.com/spf13/viper"
 )
 
 var storeCmd = &cobra.Command{
@@ -106,7 +107,8 @@ func init() {
 	storeCmd.AddCommand(deleteStoreCmd)
 
 	// Store create
-	storeCmd.AddCommand(&cobra.Command{
+	var createStoreEmbeddingModel string
+	createStoreCmd := &cobra.Command{
 		Use:     "create [display_name]",
 		Aliases: []string{"new", "add"},
 		Short:   "Create a new File Search Store",
@@ -118,7 +120,11 @@ func init() {
 				return err
 			}
 			defer client.Close()
-			store, err := client.CreateStore(ctx, args[0])
+			embeddingModel := createStoreEmbeddingModel
+			if embeddingModel == "" {
+				embeddingModel = viper.GetString("embedding_model")
+			}
+			store, err := client.CreateStore(ctx, args[0], embeddingModel)
 			if err != nil {
 				return err
 			}
@@ -128,7 +134,12 @@ func init() {
 			fmt.Printf("Created store: %s (%s)\n", store.DisplayName, store.Name)
 			return nil
 		},
+	}
+	createStoreCmd.Flags().StringVar(&createStoreEmbeddingModel, "embedding-model", "", "Embedding model for the store (e.g., models/gemini-embedding-2)")
+	createStoreCmd.RegisterFlagCompletionFunc("embedding-model", func(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+		return constants.GetEmbeddingModelList(), cobra.ShellCompDirectiveNoFileComp
 	})
+	storeCmd.AddCommand(createStoreCmd)
 
 	// Store import-file
 	var importFileStore string

@@ -18,7 +18,7 @@ type GeminiClient interface {
 	ListFiles(ctx context.Context) ([]*genai.File, error)
 	ResolveStoreName(ctx context.Context, nameOrID string) (string, error)
 	ListDocuments(ctx context.Context, storeID string) ([]*genai.Document, error)
-	CreateStore(ctx context.Context, displayName string) (*genai.FileSearchStore, error)
+	CreateStore(ctx context.Context, displayName string, embeddingModel string) (*genai.FileSearchStore, error)
 	DeleteStore(ctx context.Context, name string, force bool) error
 	ResolveFileName(ctx context.Context, nameOrID string) (string, error)
 	ImportFile(ctx context.Context, fileID, storeID string, opts *gemini.ImportFileOptions) error
@@ -30,14 +30,28 @@ type GeminiClient interface {
 	Close()
 }
 
+// ServerConfig configures optional defaults for the MCP server.
+type ServerConfig struct {
+	DefaultEmbeddingModel string
+}
+
 func RunServer(ctx context.Context, client GeminiClient, enabledTools []string) error {
-	s := NewServer(client, enabledTools)
+	return RunServerWithConfig(ctx, client, enabledTools, ServerConfig{})
+}
+
+func RunServerWithConfig(ctx context.Context, client GeminiClient, enabledTools []string, cfg ServerConfig) error {
+	s := NewServerWithConfig(client, enabledTools, cfg)
 	return server.ServeStdio(s)
 }
 
 // NewServer creates a new MCP server instance with the configured tools.
 // It is exported to allow testing of the server configuration and tool registration.
 func NewServer(client GeminiClient, enabledTools []string) *server.MCPServer {
+	return NewServerWithConfig(client, enabledTools, ServerConfig{})
+}
+
+// NewServerWithConfig creates a new MCP server instance with the configured tools and defaults.
+func NewServerWithConfig(client GeminiClient, enabledTools []string, cfg ServerConfig) *server.MCPServer {
 	s := server.NewMCPServer(
 		"Gemini File Search",
 		"1.0.0",
@@ -80,6 +94,7 @@ func NewServer(client GeminiClient, enabledTools []string) *server.MCPServer {
 		s.AddTool(mcp.NewTool("create_store",
 			mcp.WithDescription("Create a new File Search Store."),
 			mcp.WithString("display_name", mcp.Required(), mcp.Description("The human-readable name for the new store.")),
+			mcp.WithString("embedding_model", mcp.Description("Optional embedding model for the store (e.g., models/gemini-embedding-2). Defaults to server/API default if omitted.")),
 		), func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			args, ok := request.Params.Arguments.(map[string]interface{})
 			if !ok {
@@ -89,8 +104,12 @@ func NewServer(client GeminiClient, enabledTools []string) *server.MCPServer {
 			if !ok {
 				return mcp.NewToolResultError("display_name must be a string"), nil
 			}
+			embeddingModel, _ := getStringArg(args, "embedding_model")
+			if embeddingModel == "" {
+				embeddingModel = cfg.DefaultEmbeddingModel
+			}
 
-			store, err := client.CreateStore(ctx, displayName)
+			store, err := client.CreateStore(ctx, displayName, embeddingModel)
 			if err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
 			}

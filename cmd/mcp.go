@@ -29,14 +29,20 @@ var mcpCmd = &cobra.Command{
 		}
 
 		tools := getMCPTools()
-		return mcp.RunServer(ctx, client, tools)
+		return mcp.RunServerWithConfig(ctx, client, tools, mcp.ServerConfig{
+			DefaultEmbeddingModel: viper.GetString("embedding_model"),
+		})
 	},
 }
+
+var mcpEmbeddingModel string
 
 func init() {
 	rootCmd.AddCommand(mcpCmd)
 
 	mcpCmd.Flags().StringVar(&mcpTools, "mcp-tools", "", "Comma-separated list of MCP tools to enable (default: query)")
+	mcpCmd.Flags().StringVar(&mcpEmbeddingModel, "embedding-model", "", "Default embedding model for create_store (e.g., models/gemini-embedding-2)")
 	viper.BindPFlag("mcp_tools", mcpCmd.Flags().Lookup("mcp-tools"))
+	viper.BindPFlag("embedding_model", mcpCmd.Flags().Lookup("embedding-model"))
 	viper.BindEnv("mcp_tools", "MCP_TOOLS")
 }
