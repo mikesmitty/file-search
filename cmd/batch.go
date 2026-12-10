@@ -2,14 +2,63 @@ package cmd
 
 import (
 	"context"
+	"errors"
+	"os"
 	"sync"
+	"time"
 )
 
 // BatchOptions provides configuration for batch processing.
 type BatchOptions struct {
-	Concurrency int // Number of parallel operations (default: 5)
-	Quiet       bool
-	OnProgress  func(current, total int, file string, err error)
+	Concurrency  int           // Number of parallel operations (default: 5)
+	Quiet        bool
+	OnProgress   func(current, total int, file string, err error)
+	Timeout      time.Duration // Optional per-file timeout (<= 0 disables)
+	Retries      int           // Optional per-file retries on transient failure/timeout (<= 0 disables)
+	RetryBackoff time.Duration // Delay between retries (0 defaults to 1s; < 0 disables delay)
+}
+
+func runWithTimeoutAndRetry(ctx context.Context, file string, processor func(ctx context.Context, file string) error, opts *BatchOptions) error {
+	retries := opts.Retries
+	if retries < 0 {
+		retries = 0
+	}
+	backoff := opts.RetryBackoff
+	if backoff == 0 {
+		backoff = time.Second
+	}
+
+	var err error
+	for attempt := 0; attempt <= retries; attempt++ {
+		if attempt > 0 && backoff > 0 {
+			timer := time.NewTimer(backoff)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return ctx.Err()
+			case <-timer.C:
+			}
+		}
+
+		attemptCtx := ctx
+		var cancel context.CancelFunc
+		if opts.Timeout > 0 {
+			attemptCtx, cancel = context.WithTimeout(ctx, opts.Timeout)
+		}
+
+		err = processor(attemptCtx, file)
+		if cancel != nil {
+			cancel()
+		}
+		if err == nil {
+			return nil
+		}
+		// Do not retry if the parent context is done or the local file does not exist.
+		if ctx.Err() != nil || errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	return err
 }
 
 // BatchResult holds the outcome of a batch processing operation.
@@ -59,7 +108,7 @@ func processBatch(ctx context.Context, files []string, processor func(ctx contex
 				wg.Done()
 			}()
 
-			err := processor(ctx, f)
+			err := runWithTimeoutAndRetry(ctx, f, processor, opts)
 
 			mu.Lock()
 			processedMu.Lock()
