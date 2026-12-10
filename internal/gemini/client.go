@@ -2,6 +2,7 @@ package gemini
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -10,6 +11,25 @@ import (
 	"github.com/mikesmitty/file-search/internal/constants"
 	"google.golang.org/genai"
 )
+
+// IndexingTimeoutError indicates that a file was uploaded (or import started) on the
+// server, but the caller's deadline expired while polling the indexing operation.
+// Retrying the upload would risk creating a duplicate document.
+type IndexingTimeoutError struct {
+	OperationName string
+	Err           error
+}
+
+func (e *IndexingTimeoutError) Error() string {
+	if e.OperationName != "" {
+		return fmt.Sprintf("uploaded, indexing still in progress (operation %s): %v", e.OperationName, e.Err)
+	}
+	return fmt.Sprintf("uploaded, indexing still in progress: %v", e.Err)
+}
+
+func (e *IndexingTimeoutError) Unwrap() error {
+	return e.Err
+}
 
 // OperationType represents the type of long-running operation
 type OperationType string
@@ -312,10 +332,14 @@ func (c *Client) UploadFile(ctx context.Context, path string, opts *UploadFileOp
 			}
 
 			time.Sleep(2 * time.Second)
+			opName := op.Name
 			op, err = c.client.Operations.GetUploadToFileSearchStoreOperation(ctx, op, nil)
 			if err != nil {
 				if !opts.Quiet {
 					fmt.Println() // New line before error
+				}
+				if errors.Is(err, context.DeadlineExceeded) {
+					return nil, &IndexingTimeoutError{OperationName: opName, Err: err}
 				}
 				return nil, err
 			}
@@ -371,10 +395,14 @@ func (c *Client) ImportFile(ctx context.Context, fileID, storeID string, opts *I
 		}
 
 		time.Sleep(2 * time.Second)
+		opName := op.Name
 		op, err = c.client.Operations.GetImportFileOperation(ctx, op, nil)
 		if err != nil {
 			if !opts.Quiet {
 				fmt.Println() // New line before error
+			}
+			if errors.Is(err, context.DeadlineExceeded) {
+				return &IndexingTimeoutError{OperationName: opName, Err: err}
 			}
 			return err
 		}

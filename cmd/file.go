@@ -258,7 +258,7 @@ func init() {
 	uploadCmd.Flags().StringArrayVar(&uploadMetadata, "metadata", []string{}, "Custom metadata as key=value (repeatable, for store uploads)")
 	uploadCmd.Flags().IntVar(&uploadConcurrency, "concurrency", 5, "Number of parallel uploads")
 	uploadCmd.Flags().DurationVar(&uploadTimeout, "timeout", 0, "Per-file upload/indexing timeout (e.g. 30s, 2m; 0 disables; overrides upload_timeout/UPLOAD_TIMEOUT)")
-	uploadCmd.Flags().IntVar(&uploadRetries, "retries", 0, "Retries per file on failure/timeout (retrying after a polling timeout may create duplicates if the earlier upload completes)")
+	uploadCmd.Flags().IntVar(&uploadRetries, "retries", 0, "Retries per file on upload failure/timeout (skips retries when indexing polling times out)")
 	uploadCmd.RegisterFlagCompletionFunc("store", func(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
 		return getCompleter().GetStoreNames(), cobra.ShellCompDirectiveNoFileComp
 	})

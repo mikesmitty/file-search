@@ -6,6 +6,8 @@ import (
 	"os"
 	"sync"
 	"time"
+
+	"github.com/mikesmitty/file-search/internal/gemini"
 )
 
 // BatchOptions provides configuration for batch processing.
@@ -53,8 +55,10 @@ func runWithTimeoutAndRetry(ctx context.Context, file string, processor func(ctx
 		if err == nil {
 			return nil
 		}
-		// Do not retry if the parent context is done or the local file does not exist.
-		if ctx.Err() != nil || errors.Is(err, os.ErrNotExist) {
+		// Do not retry if the parent context is done, the local file does not exist,
+		// or the file was already uploaded and only server-side indexing polling timed out.
+		var idxTimeoutErr *gemini.IndexingTimeoutError
+		if ctx.Err() != nil || errors.Is(err, os.ErrNotExist) || errors.As(err, &idxTimeoutErr) {
 			return err
 		}
 	}

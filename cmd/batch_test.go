@@ -9,6 +9,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/mikesmitty/file-search/internal/gemini"
 )
 
 func TestProcessBatch(t *testing.T) {
@@ -372,6 +374,32 @@ func TestProcessBatch_Retries(t *testing.T) {
 		}
 		if attempts.Load() != 1 {
 			t.Errorf("expected 1 attempt when parent ctx cancelled, got %d", attempts.Load())
+		}
+	})
+
+	t.Run("does not retry IndexingTimeoutError", func(t *testing.T) {
+		var attempts atomic.Int32
+		processor := func(attemptCtx context.Context, file string) error {
+			attempts.Add(1)
+			return &gemini.IndexingTimeoutError{
+				OperationName: "fileSearchStores/s1/upload/operations/op1",
+				Err:           context.DeadlineExceeded,
+			}
+		}
+
+		result := processBatch(context.Background(), []string{"large.csv"}, processor, &BatchOptions{
+			Concurrency:  1,
+			Retries:      3,
+			RetryBackoff: time.Millisecond,
+		})
+		if len(result.Failed) != 1 {
+			t.Fatalf("expected 1 failed, got %v", result.Failed)
+		}
+		if attempts.Load() != 1 {
+			t.Errorf("expected 1 attempt without retrying indexing polling timeout, got %d", attempts.Load())
+		}
+		if !errors.Is(result.Failed["large.csv"], context.DeadlineExceeded) {
+			t.Errorf("expected IndexingTimeoutError to unwrap to context.DeadlineExceeded, got %v", result.Failed["large.csv"])
 		}
 	})
 }

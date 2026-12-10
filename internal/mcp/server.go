@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
+	"time"
 
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
@@ -30,14 +32,28 @@ type GeminiClient interface {
 	Close()
 }
 
+// ServerConfig configures optional defaults for the MCP server.
+type ServerConfig struct {
+	DefaultUploadTimeout time.Duration
+}
+
 func RunServer(ctx context.Context, client GeminiClient, enabledTools []string) error {
-	s := NewServer(client, enabledTools)
+	return RunServerWithConfig(ctx, client, enabledTools, ServerConfig{})
+}
+
+func RunServerWithConfig(ctx context.Context, client GeminiClient, enabledTools []string, cfg ServerConfig) error {
+	s := NewServerWithConfig(client, enabledTools, cfg)
 	return server.ServeStdio(s)
 }
 
 // NewServer creates a new MCP server instance with the configured tools.
 // It is exported to allow testing of the server configuration and tool registration.
 func NewServer(client GeminiClient, enabledTools []string) *server.MCPServer {
+	return NewServerWithConfig(client, enabledTools, ServerConfig{})
+}
+
+// NewServerWithConfig creates a new MCP server instance with the configured tools and defaults.
+func NewServerWithConfig(client GeminiClient, enabledTools []string, cfg ServerConfig) *server.MCPServer {
 	s := server.NewMCPServer(
 		"Gemini File Search",
 		"1.0.0",
@@ -196,7 +212,8 @@ func NewServer(client GeminiClient, enabledTools []string) *server.MCPServer {
 			mcp.WithString("name", mcp.Description("The display name of the file (optional).")),
 			mcp.WithString("mime_type", mcp.Description("The MIME type of the file (optional).")),
 			mcp.WithString("metadata", mcp.Description("Optional metadata as a JSON string. Examples: '{\"category\": \"research\", \"author\": \"Smith\"}' for multiple fields, '{\"status\": \"draft\"}' for single field, '{\"project\": \"Q4-2024\", \"priority\": \"high\"}' for project tracking. Only used if store_name is provided.")),
-		), makeUploadFileHandler(client))
+			mcp.WithString("timeout", mcp.Description("Optional upload/indexing timeout in Go duration format (e.g., '30s', '2m', '0' to disable). Defaults to server upload_timeout config.")),
+		), makeUploadFileHandler(client, cfg.DefaultUploadTimeout))
 	}
 
 	// Tool: delete_file
@@ -406,7 +423,7 @@ func makeListDocumentsHandler(client GeminiClient) func(ctx context.Context, req
 	}
 }
 
-func makeUploadFileHandler(client GeminiClient) func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+func makeUploadFileHandler(client GeminiClient, defaultTimeout time.Duration) func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	return func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		args, ok := request.Params.Arguments.(map[string]interface{})
 		if !ok {
@@ -420,6 +437,24 @@ func makeUploadFileHandler(client GeminiClient) func(ctx context.Context, reques
 		displayName, _ := getStringArg(args, "name")
 		mimeType, _ := getStringArg(args, "mime_type")
 		metadataJSON, _ := getStringArg(args, "metadata")
+
+		uploadTimeout := defaultTimeout
+		if rawTimeout, hasTimeout := args["timeout"]; hasTimeout {
+			timeoutStr, ok := rawTimeout.(string)
+			if !ok {
+				return mcp.NewToolResultError("timeout must be a duration string (e.g., '30s', '2m', '0')"), nil
+			}
+			timeoutStr = strings.TrimSpace(timeoutStr)
+			if timeoutStr == "0" || timeoutStr == "" {
+				uploadTimeout = 0
+			} else {
+				parsed, err := time.ParseDuration(timeoutStr)
+				if err != nil || parsed < 0 {
+					return mcp.NewToolResultError(fmt.Sprintf("invalid timeout %q: must be a non-negative Go duration (e.g., '30s', '2m', '0')", timeoutStr)), nil
+				}
+				uploadTimeout = parsed
+			}
+		}
 
 		var metadata map[string]string
 		if metadataJSON != "" {
@@ -446,7 +481,14 @@ func makeUploadFileHandler(client GeminiClient) func(ctx context.Context, reques
 			Quiet:       true, // Suppress stdout progress
 		}
 
-		file, err := client.UploadFile(ctx, path, opts)
+		uploadCtx := ctx
+		var cancel context.CancelFunc
+		if uploadTimeout > 0 {
+			uploadCtx, cancel = context.WithTimeout(ctx, uploadTimeout)
+			defer cancel()
+		}
+
+		file, err := client.UploadFile(uploadCtx, path, opts)
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}

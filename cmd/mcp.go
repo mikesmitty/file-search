@@ -29,7 +29,9 @@ var mcpCmd = &cobra.Command{
 		}
 
 		tools := getMCPTools()
-		return mcp.RunServer(ctx, client, tools)
+		return mcp.RunServerWithConfig(ctx, client, tools, mcp.ServerConfig{
+			DefaultUploadTimeout: viper.GetDuration("upload_timeout"),
+		})
 	},
 }
 
