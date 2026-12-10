@@ -2,8 +2,10 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/mikesmitty/file-search/internal/constants"
@@ -154,7 +156,7 @@ func init() {
 					displayName = filepath.Base(path)
 				}
 
-				if !quiet {
+				if !quiet && outputFormat != "json" {
 					fmt.Printf("[+] Starting upload: %s\n", displayName)
 				}
 
@@ -174,7 +176,11 @@ func init() {
 			// Define the progress callback
 			onProgress := func(current, total int, file string, err error) {
 				if err != nil {
-					fmt.Printf("[%d/%d] ✗ Failed: %s (%v)\n", current, total, filepath.Base(file), err)
+					if errors.Is(err, context.DeadlineExceeded) {
+						fmt.Printf("[%d/%d] ⏱ Timed out: %s (%v)\n", current, total, filepath.Base(file), err)
+					} else {
+						fmt.Printf("[%d/%d] ✗ Failed: %s (%v)\n", current, total, filepath.Base(file), err)
+					}
 				} else {
 					fmt.Printf("[%d/%d] ✓ Finished: %s\n", current, total, filepath.Base(file))
 				}
@@ -183,48 +189,27 @@ func init() {
 			// Process files using the batch processor
 			batchResult := processBatch(ctx, args, processor, &BatchOptions{
 				Concurrency: uploadConcurrency,
-				Quiet:       quiet,
+				Quiet:       quiet || outputFormat == "json",
 				OnProgress:  onProgress,
 			})
 
-			// Print summary
-			if !quiet {
-				if len(args) > 1 { // Only print summary if multiple files were processed
-					fmt.Printf("\n\nSummary:\n")
-					fmt.Printf("  ✓ Succeeded: %d\n", len(batchResult.Succeeded))
-					fmt.Printf("  ✗ Failed: %d\n", len(batchResult.Failed))
-				}
-			}
+			summary := summarizeUploadBatch(batchResult)
 
 			if outputFormat == "json" {
-				// For JSON, aggregate results
-				jsonResult := make(map[string]interface{})
-				jsonResult["total"] = batchResult.Total
-				jsonResult["succeeded"] = len(batchResult.Succeeded)
-				jsonResult["failed"] = len(batchResult.Failed)
+				return printOutput(buildUploadBatchJSON(summary), "json")
+			}
 
-				filesSummary := make([]map[string]interface{}, 0, batchResult.Total)
-				for _, f := range batchResult.Succeeded {
-					filesSummary = append(filesSummary, map[string]interface{}{"file": f, "status": "success"})
+			// Text output
+			if len(batchResult.Failed) > 0 {
+				if !quiet {
+					fmt.Print(formatUploadBatchSummaryText(summary))
 				}
-				for f, err := range batchResult.Failed {
-					filesSummary = append(filesSummary, map[string]interface{}{"file": f, "status": "failed", "error": err.Error()})
-				}
-				jsonResult["files"] = filesSummary
-				return printOutput(jsonResult, "json")
-
-			} else { // Text output
-				if len(batchResult.Failed) > 0 {
-					if !quiet {
-						fmt.Printf("\nFailed files:\n")
-						for f, err := range batchResult.Failed {
-							fmt.Printf("  - %s: %v\n", f, err)
-						}
-					}
-					return fmt.Errorf("some files failed to upload")
-				}
-				if !quiet && len(args) == 1 && len(batchResult.Succeeded) == 1 {
-					// If single file and succeeded, print success message
+				return fmt.Errorf("some files failed to upload")
+			}
+			if !quiet {
+				if len(args) > 1 {
+					fmt.Print(formatUploadBatchSummaryText(summary))
+				} else if len(batchResult.Succeeded) == 1 {
 					fmt.Printf("Uploaded file: %s\n", batchResult.Succeeded[0])
 				}
 			}
@@ -247,4 +232,95 @@ func init() {
 		return getCompleter().GetStoreNames(), cobra.ShellCompDirectiveNoFileComp
 	})
 	fileCmd.AddCommand(uploadCmd)
+}
+
+type uploadBatchSummary struct {
+	Total     int
+	Succeeded []string
+	TimedOut  []string
+	Failed    []string
+	Errors    map[string]error
+}
+
+func summarizeUploadBatch(result *BatchResult) uploadBatchSummary {
+	s := uploadBatchSummary{
+		Total:     result.Total,
+		Succeeded: append([]string(nil), result.Succeeded...),
+		Errors:    result.Failed,
+	}
+	sort.Strings(s.Succeeded)
+
+	for f, err := range result.Failed {
+		if errors.Is(err, context.DeadlineExceeded) {
+			s.TimedOut = append(s.TimedOut, f)
+		} else {
+			s.Failed = append(s.Failed, f)
+		}
+	}
+	sort.Strings(s.TimedOut)
+	sort.Strings(s.Failed)
+	return s
+}
+
+func formatUploadBatchSummaryText(s uploadBatchSummary) string {
+	var b strings.Builder
+	if s.Total > 1 {
+		fmt.Fprintf(&b, "\nSummary (total: %d):\n", s.Total)
+		fmt.Fprintf(&b, "  ✓ Succeeded: %d\n", len(s.Succeeded))
+		if len(s.TimedOut) > 0 {
+			fmt.Fprintf(&b, "  ⏱ Timed out: %d\n", len(s.TimedOut))
+		}
+		fmt.Fprintf(&b, "  ✗ Failed: %d\n", len(s.Failed))
+		if len(s.Succeeded) > 0 {
+			b.WriteString("\nSucceeded files:\n")
+			for _, f := range s.Succeeded {
+				fmt.Fprintf(&b, "  - %s\n", f)
+			}
+		}
+	}
+	if len(s.TimedOut) > 0 {
+		b.WriteString("\nTimed out files:\n")
+		for _, f := range s.TimedOut {
+			fmt.Fprintf(&b, "  - %s: %v\n", f, s.Errors[f])
+		}
+	}
+	if len(s.Failed) > 0 {
+		b.WriteString("\nFailed files:\n")
+		for _, f := range s.Failed {
+			fmt.Fprintf(&b, "  - %s: %v\n", f, s.Errors[f])
+		}
+	}
+	return b.String()
+}
+
+func buildUploadBatchJSON(s uploadBatchSummary) map[string]interface{} {
+	filesSummary := make([]map[string]interface{}, 0, s.Total)
+	for _, f := range s.Succeeded {
+		filesSummary = append(filesSummary, map[string]interface{}{
+			"file":   f,
+			"status": "success",
+		})
+	}
+	for _, f := range s.TimedOut {
+		filesSummary = append(filesSummary, map[string]interface{}{
+			"file":   f,
+			"status": "timed_out",
+			"error":  s.Errors[f].Error(),
+		})
+	}
+	for _, f := range s.Failed {
+		filesSummary = append(filesSummary, map[string]interface{}{
+			"file":   f,
+			"status": "failed",
+			"error":  s.Errors[f].Error(),
+		})
+	}
+
+	return map[string]interface{}{
+		"total":     s.Total,
+		"succeeded": len(s.Succeeded),
+		"failed":    len(s.Failed) + len(s.TimedOut),
+		"timed_out": len(s.TimedOut),
+		"files":     filesSummary,
+	}
 }
