@@ -1,7 +1,9 @@
 package gemini
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 )
@@ -653,5 +655,19 @@ func TestOperationStatusFailedState(t *testing.T) {
 				t.Errorf("Expected Done=%v, got %v", tt.expectDone, tt.status.Done)
 			}
 		})
+	}
+}
+
+func TestIndexingTimeoutError(t *testing.T) {
+	err := &IndexingTimeoutError{
+		OperationName: "fileSearchStores/s1/upload/operations/op123",
+		Err:           context.DeadlineExceeded,
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("expected errors.Is(err, context.DeadlineExceeded) == true")
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, "uploaded, indexing still in progress") || !strings.Contains(msg, "op123") {
+		t.Errorf("unexpected error message: %q", msg)
 	}
 }

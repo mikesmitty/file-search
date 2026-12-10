@@ -2,11 +2,15 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os"
 	"sort"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/mikesmitty/file-search/internal/gemini"
 )
 
 func TestProcessBatch(t *testing.T) {
@@ -249,6 +253,153 @@ func TestProcessBatch_ContextCancellation(t *testing.T) {
 		}
 		if int(processedCount) != len(files) {
 			t.Errorf("Expected OnProgress to be called for all files, but got %d calls", processedCount)
+		}
+	})
+}
+
+func TestProcessBatch_PerFileTimeout(t *testing.T) {
+	files := []string{"fast1.pdf", "stuck.pdf", "fast2.pdf"}
+	processor := func(ctx context.Context, file string) error {
+		if file == "stuck.pdf" {
+			<-ctx.Done()
+			return ctx.Err()
+		}
+		return nil
+	}
+
+	result := processBatch(context.Background(), files, processor, &BatchOptions{
+		Concurrency: 3,
+		Timeout:     50 * time.Millisecond,
+	})
+
+	if len(result.Succeeded) != 2 {
+		t.Fatalf("expected 2 succeeded, got %d (%v)", len(result.Succeeded), result.Succeeded)
+	}
+	if len(result.Failed) != 1 {
+		t.Fatalf("expected 1 failed, got %d (%v)", len(result.Failed), result.Failed)
+	}
+	err, ok := result.Failed["stuck.pdf"]
+	if !ok {
+		t.Fatalf("expected stuck.pdf in Failed, got %v", result.Failed)
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("expected context.DeadlineExceeded for stuck.pdf, got %v", err)
+	}
+}
+
+func TestProcessBatch_Retries(t *testing.T) {
+	t.Run("succeeds on retry", func(t *testing.T) {
+		var attempts atomic.Int32
+		processor := func(ctx context.Context, file string) error {
+			if attempts.Add(1) < 2 {
+				return errors.New("transient error")
+			}
+			return nil
+		}
+
+		result := processBatch(context.Background(), []string{"flaky.pdf"}, processor, &BatchOptions{
+			Concurrency:  1,
+			Retries:      2,
+			RetryBackoff: time.Millisecond,
+		})
+		if len(result.Succeeded) != 1 || len(result.Failed) != 0 {
+			t.Fatalf("expected retry to succeed, got succeeded=%v failed=%v", result.Succeeded, result.Failed)
+		}
+		if attempts.Load() != 2 {
+			t.Errorf("expected 2 attempts, got %d", attempts.Load())
+		}
+	})
+
+	t.Run("exhausts retries and returns last error", func(t *testing.T) {
+		var attempts atomic.Int32
+		processor := func(ctx context.Context, file string) error {
+			attempts.Add(1)
+			<-ctx.Done()
+			return ctx.Err()
+		}
+
+		result := processBatch(context.Background(), []string{"bad.pdf"}, processor, &BatchOptions{
+			Concurrency:  1,
+			Timeout:      15 * time.Millisecond,
+			Retries:      2,
+			RetryBackoff: time.Millisecond,
+		})
+		if len(result.Failed) != 1 {
+			t.Fatalf("expected 1 failed, got %v", result.Failed)
+		}
+		if !errors.Is(result.Failed["bad.pdf"], context.DeadlineExceeded) {
+			t.Errorf("expected DeadlineExceeded, got %v", result.Failed["bad.pdf"])
+		}
+		if attempts.Load() != 3 {
+			t.Errorf("expected 3 total attempts (1 + 2 retries), got %d", attempts.Load())
+		}
+	})
+
+	t.Run("does not retry os.ErrNotExist", func(t *testing.T) {
+		var attempts atomic.Int32
+		processor := func(ctx context.Context, file string) error {
+			attempts.Add(1)
+			return fmt.Errorf("open %s: %w", file, os.ErrNotExist)
+		}
+
+		result := processBatch(context.Background(), []string{"missing.pdf"}, processor, &BatchOptions{
+			Concurrency:  1,
+			Retries:      3,
+			RetryBackoff: time.Millisecond,
+		})
+		if len(result.Failed) != 1 {
+			t.Fatalf("expected 1 failed, got %v", result.Failed)
+		}
+		if attempts.Load() != 1 {
+			t.Errorf("expected 1 attempt without retries for os.ErrNotExist, got %d", attempts.Load())
+		}
+	})
+
+	t.Run("does not retry when parent context is cancelled", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		var attempts atomic.Int32
+		processor := func(attemptCtx context.Context, file string) error {
+			attempts.Add(1)
+			cancel()
+			return attemptCtx.Err()
+		}
+
+		result := processBatch(ctx, []string{"doc.pdf"}, processor, &BatchOptions{
+			Concurrency:  1,
+			Retries:      3,
+			RetryBackoff: time.Millisecond,
+		})
+		if len(result.Failed) != 1 {
+			t.Fatalf("expected 1 failed, got %v", result.Failed)
+		}
+		if attempts.Load() != 1 {
+			t.Errorf("expected 1 attempt when parent ctx cancelled, got %d", attempts.Load())
+		}
+	})
+
+	t.Run("does not retry IndexingTimeoutError", func(t *testing.T) {
+		var attempts atomic.Int32
+		processor := func(attemptCtx context.Context, file string) error {
+			attempts.Add(1)
+			return &gemini.IndexingTimeoutError{
+				OperationName: "fileSearchStores/s1/upload/operations/op1",
+				Err:           context.DeadlineExceeded,
+			}
+		}
+
+		result := processBatch(context.Background(), []string{"large.csv"}, processor, &BatchOptions{
+			Concurrency:  1,
+			Retries:      3,
+			RetryBackoff: time.Millisecond,
+		})
+		if len(result.Failed) != 1 {
+			t.Fatalf("expected 1 failed, got %v", result.Failed)
+		}
+		if attempts.Load() != 1 {
+			t.Errorf("expected 1 attempt without retrying indexing polling timeout, got %d", attempts.Load())
+		}
+		if !errors.Is(result.Failed["large.csv"], context.DeadlineExceeded) {
+			t.Errorf("expected IndexingTimeoutError to unwrap to context.DeadlineExceeded, got %v", result.Failed["large.csv"])
 		}
 	})
 }

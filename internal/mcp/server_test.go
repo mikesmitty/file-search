@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mikesmitty/file-search/internal/gemini"
@@ -338,4 +339,66 @@ func TestListDocumentsHandler_OutputFormat(t *testing.T) {
 	if !ok || len(documentsArray) == 0 {
 		t.Errorf("Expected 'documents' to be a non-empty array, got: %s", textContent.Text)
 	}
+}
+
+func TestUploadFileHandler_Timeout(t *testing.T) {
+	t.Run("applies default timeout", func(t *testing.T) {
+		var sawDeadline bool
+		mockClient := &MockGeminiClient{
+			UploadFileFunc: func(ctx context.Context, path string, opts *gemini.UploadFileOptions) (*genai.File, error) {
+				_, sawDeadline = ctx.Deadline()
+				return nil, nil
+			},
+		}
+		handler := makeUploadFileHandler(mockClient, 5*time.Second)
+		res, err := handler(context.Background(), mcp.CallToolRequest{
+			Params: mcp.CallToolParams{
+				Arguments: map[string]interface{}{"path": "/tmp/a.pdf"},
+			},
+		})
+		if err != nil || res.IsError {
+			t.Fatalf("unexpected error: err=%v res=%v", err, res)
+		}
+		if !sawDeadline {
+			t.Errorf("expected context deadline from default timeout")
+		}
+	})
+
+	t.Run("per-call timeout 0 disables default timeout", func(t *testing.T) {
+		var sawDeadline bool
+		mockClient := &MockGeminiClient{
+			UploadFileFunc: func(ctx context.Context, path string, opts *gemini.UploadFileOptions) (*genai.File, error) {
+				_, sawDeadline = ctx.Deadline()
+				return nil, nil
+			},
+		}
+		handler := makeUploadFileHandler(mockClient, 5*time.Second)
+		res, err := handler(context.Background(), mcp.CallToolRequest{
+			Params: mcp.CallToolParams{
+				Arguments: map[string]interface{}{"path": "/tmp/a.pdf", "timeout": "0"},
+			},
+		})
+		if err != nil || res.IsError {
+			t.Fatalf("unexpected error: err=%v res=%v", err, res)
+		}
+		if sawDeadline {
+			t.Errorf("expected timeout=0 to disable deadline")
+		}
+	})
+
+	t.Run("invalid timeout returns tool error", func(t *testing.T) {
+		mockClient := &MockGeminiClient{}
+		handler := makeUploadFileHandler(mockClient, 0)
+		res, err := handler(context.Background(), mcp.CallToolRequest{
+			Params: mcp.CallToolParams{
+				Arguments: map[string]interface{}{"path": "/tmp/a.pdf", "timeout": "not-a-duration"},
+			},
+		})
+		if err != nil {
+			t.Fatalf("unexpected protocol error: %v", err)
+		}
+		if !res.IsError {
+			t.Errorf("expected tool error for invalid timeout")
+		}
+	})
 }

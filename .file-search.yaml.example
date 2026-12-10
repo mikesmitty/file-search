@@ -70,3 +70,9 @@ completion_cache_ttl: "300s"
 # You can also set via environment variables:
 # export COMPLETION_ENABLED=false
 # export COMPLETION_CACHE_TTL=600s
+
+# Upload Configuration
+# Optional per-file timeout for `file-search file upload` (Go duration syntax, e.g., "30s", "2m")
+# Default: 0 (no timeout)
+# upload_timeout: "30s"
+# Environment variable: UPLOAD_TIMEOUT=30s

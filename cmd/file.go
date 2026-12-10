@@ -5,10 +5,12 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/mikesmitty/file-search/internal/constants"
 	"github.com/mikesmitty/file-search/internal/gemini"
 	"github.com/spf13/cobra"
+	"github.com/spf13/viper"
 )
 
 var fileCmd = &cobra.Command{
@@ -113,6 +115,8 @@ func init() {
 	var uploadChunkOverlap int
 	var uploadMetadata []string
 	var uploadConcurrency int
+	var uploadTimeout time.Duration
+	var uploadRetries int
 	uploadCmd := &cobra.Command{
 		Use:   "upload [path]...",
 		Short: "Upload and import files",
@@ -127,6 +131,17 @@ func init() {
 
 			if len(args) > 1 && uploadDisplayName != "" {
 				return fmt.Errorf("cannot use --name with multiple files")
+			}
+
+			timeout := uploadTimeout
+			if !cmd.Flags().Changed("timeout") {
+				timeout = viper.GetDuration("upload_timeout")
+			}
+			if timeout < 0 {
+				return fmt.Errorf("--timeout must be >= 0")
+			}
+			if uploadRetries < 0 {
+				return fmt.Errorf("--retries must be >= 0")
 			}
 
 			// Parse metadata from key=value strings
@@ -185,6 +200,8 @@ func init() {
 				Concurrency: uploadConcurrency,
 				Quiet:       quiet,
 				OnProgress:  onProgress,
+				Timeout:     timeout,
+				Retries:     uploadRetries,
 			})
 
 			// Print summary
@@ -240,6 +257,8 @@ func init() {
 	uploadCmd.Flags().IntVar(&uploadChunkOverlap, "chunk-overlap", 0, "Overlap tokens between chunks (for store uploads)")
 	uploadCmd.Flags().StringArrayVar(&uploadMetadata, "metadata", []string{}, "Custom metadata as key=value (repeatable, for store uploads)")
 	uploadCmd.Flags().IntVar(&uploadConcurrency, "concurrency", 5, "Number of parallel uploads")
+	uploadCmd.Flags().DurationVar(&uploadTimeout, "timeout", 0, "Per-file upload/indexing timeout (e.g. 30s, 2m; 0 disables; overrides upload_timeout/UPLOAD_TIMEOUT)")
+	uploadCmd.Flags().IntVar(&uploadRetries, "retries", 0, "Retries per file on upload failure/timeout (skips retries when indexing polling times out)")
 	uploadCmd.RegisterFlagCompletionFunc("store", func(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
 		return getCompleter().GetStoreNames(), cobra.ShellCompDirectiveNoFileComp
 	})
