@@ -22,6 +22,7 @@ type MockGeminiClient struct {
 	ResolveFileNameFunc     func(ctx context.Context, nameOrID string) (string, error)
 	ImportFileFunc          func(ctx context.Context, fileID, storeID string, opts *gemini.ImportFileOptions) error
 	QueryFunc               func(ctx context.Context, text string, storeName string, modelName string, metadataFilter string) (*genai.GenerateContentResponse, error)
+	QueryWithOptionsFunc    func(ctx context.Context, text string, opts *gemini.QueryOptions) (*genai.GenerateContentResponse, error)
 	UploadFileFunc          func(ctx context.Context, path string, opts *gemini.UploadFileOptions) (*genai.File, error)
 	DeleteFileFunc          func(ctx context.Context, name string) error
 	ResolveDocumentNameFunc func(ctx context.Context, storeNameOrID, docNameOrID string) (string, error)
@@ -55,6 +56,15 @@ func (m *MockGeminiClient) ImportFile(ctx context.Context, fileID, storeID strin
 }
 func (m *MockGeminiClient) Query(ctx context.Context, text string, storeName string, modelName string, metadataFilter string) (*genai.GenerateContentResponse, error) {
 	return m.QueryFunc(ctx, text, storeName, modelName, metadataFilter)
+}
+func (m *MockGeminiClient) QueryWithOptions(ctx context.Context, text string, opts *gemini.QueryOptions) (*genai.GenerateContentResponse, error) {
+	if m.QueryWithOptionsFunc != nil {
+		return m.QueryWithOptionsFunc(ctx, text, opts)
+	}
+	if opts == nil {
+		opts = &gemini.QueryOptions{}
+	}
+	return m.QueryFunc(ctx, text, opts.StoreName, opts.ModelName, opts.MetadataFilter)
 }
 func (m *MockGeminiClient) UploadFile(ctx context.Context, path string, opts *gemini.UploadFileOptions) (*genai.File, error) {
 	return m.UploadFileFunc(ctx, path, opts)
@@ -337,5 +347,88 @@ func TestListDocumentsHandler_OutputFormat(t *testing.T) {
 	documentsArray, ok := documents.([]interface{})
 	if !ok || len(documentsArray) == 0 {
 		t.Errorf("Expected 'documents' to be a non-empty array, got: %s", textContent.Text)
+	}
+}
+
+func TestQueryKnowledgeBase_ModelAndThinkingConfig(t *testing.T) {
+	tests := []struct {
+		name              string
+		defaultModel      string
+		defaultThinking   string
+		argModel          string
+		argThinking       string
+		wantModel         string
+		wantThinkingLevel string
+	}{
+		{
+			name:              "falls back to built-in default",
+			wantModel:         "gemini-2.5-flash",
+			wantThinkingLevel: "",
+		},
+		{
+			name:              "uses server config defaults",
+			defaultModel:      "gemini-4-hydrogen",
+			defaultThinking:   "low",
+			wantModel:         "gemini-4-hydrogen",
+			wantThinkingLevel: "low",
+		},
+		{
+			name:              "per-call args override server config defaults",
+			defaultModel:      "gemini-4-hydrogen",
+			defaultThinking:   "low",
+			argModel:          "gemini-2.5-pro",
+			argThinking:       "high",
+			wantModel:         "gemini-2.5-pro",
+			wantThinkingLevel: "high",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var gotOpts *gemini.QueryOptions
+			mockClient := &MockGeminiClient{
+				QueryWithOptionsFunc: func(ctx context.Context, text string, opts *gemini.QueryOptions) (*genai.GenerateContentResponse, error) {
+					gotOpts = opts
+					return &genai.GenerateContentResponse{}, nil
+				},
+			}
+
+			s := NewServerWithConfig(mockClient, []string{"query_knowledge_base"}, ServerConfig{
+				DefaultQueryModel:    tt.defaultModel,
+				DefaultThinkingLevel: tt.defaultThinking,
+			})
+
+			tool := s.GetTool("query_knowledge_base")
+			if tool == nil {
+				t.Fatalf("query_knowledge_base tool not registered")
+			}
+
+			args := map[string]interface{}{"query": "hello"}
+			if tt.argModel != "" {
+				args["model"] = tt.argModel
+			}
+			if tt.argThinking != "" {
+				args["thinking_level"] = tt.argThinking
+			}
+
+			res, err := tool.Handler(context.Background(), mcp.CallToolRequest{
+				Params: mcp.CallToolParams{
+					Name:      "query_knowledge_base",
+					Arguments: args,
+				},
+			})
+			if err != nil {
+				t.Fatalf("Handler returned error: %v", err)
+			}
+			if res.IsError {
+				t.Fatalf("Handler returned tool error: %v", res.Content)
+			}
+			if gotOpts.ModelName != tt.wantModel {
+				t.Errorf("ModelName = %q, want %q", gotOpts.ModelName, tt.wantModel)
+			}
+			if gotOpts.ThinkingLevel != tt.wantThinkingLevel {
+				t.Errorf("ThinkingLevel = %q, want %q", gotOpts.ThinkingLevel, tt.wantThinkingLevel)
+			}
+		})
 	}
 }

@@ -135,6 +135,8 @@ func initConfig() {
 	// Bind environment variables
 	viper.BindEnv("api_key", "GOOGLE_API_KEY", "GEMINI_API_KEY")
 	viper.BindEnv("mcp_tools", "MCP_TOOLS")
+	viper.BindEnv("query_model", "QUERY_MODEL")
+	viper.BindEnv("thinking_level", "THINKING_LEVEL")
 	viper.BindEnv("completion_enabled", "COMPLETION_ENABLED")
 	viper.BindEnv("completion_cache_ttl", "COMPLETION_CACHE_TTL")
 
