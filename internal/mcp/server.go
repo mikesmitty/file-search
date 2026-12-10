@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
@@ -195,6 +196,8 @@ func NewServer(client GeminiClient, enabledTools []string) *server.MCPServer {
 			mcp.WithString("store_name", mcp.Description("The resource name or display name of the store to add the file to.")),
 			mcp.WithString("name", mcp.Description("The display name of the file (optional).")),
 			mcp.WithString("mime_type", mcp.Description("The MIME type of the file (optional).")),
+			mcp.WithNumber("max_chunk_tokens", mcp.Description("Optional maximum tokens per chunk when indexing into a store (only used if store_name is provided).")),
+			mcp.WithNumber("chunk_overlap", mcp.Description("Optional overlapping tokens between chunks when indexing into a store (only used if store_name is provided).")),
 			mcp.WithString("metadata", mcp.Description("Optional metadata as a JSON string. Examples: '{\"category\": \"research\", \"author\": \"Smith\"}' for multiple fields, '{\"status\": \"draft\"}' for single field, '{\"project\": \"Q4-2024\", \"priority\": \"high\"}' for project tracking. Only used if store_name is provided.")),
 		), makeUploadFileHandler(client))
 	}
@@ -280,6 +283,28 @@ func getStringArg(args map[string]interface{}, key string) (string, bool) {
 	}
 	str, ok := val.(string)
 	return str, ok
+}
+
+// Helper to get an optional non-negative integer argument (fits in int32).
+func getOptionalNonNegativeIntArg(args map[string]interface{}, key string) (int, error) {
+	val, ok := args[key]
+	if !ok || val == nil {
+		return 0, nil
+	}
+	switch v := val.(type) {
+	case float64:
+		if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > math.MaxInt32 || math.Trunc(v) != v {
+			return 0, fmt.Errorf("%s must be a non-negative 32-bit integer", key)
+		}
+		return int(v), nil
+	case int:
+		if v < 0 || v > math.MaxInt32 {
+			return 0, fmt.Errorf("%s must be a non-negative 32-bit integer", key)
+		}
+		return v, nil
+	default:
+		return 0, fmt.Errorf("%s must be an integer", key)
+	}
 }
 
 // Helper to get bool argument
@@ -419,6 +444,14 @@ func makeUploadFileHandler(client GeminiClient) func(ctx context.Context, reques
 		storeName, _ := getStringArg(args, "store_name")
 		displayName, _ := getStringArg(args, "name")
 		mimeType, _ := getStringArg(args, "mime_type")
+		maxChunkTokens, err := getOptionalNonNegativeIntArg(args, "max_chunk_tokens")
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		chunkOverlap, err := getOptionalNonNegativeIntArg(args, "chunk_overlap")
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
 		metadataJSON, _ := getStringArg(args, "metadata")
 
 		var metadata map[string]string
@@ -430,7 +463,6 @@ func makeUploadFileHandler(client GeminiClient) func(ctx context.Context, reques
 		}
 
 		var storeID string
-		var err error
 		if storeName != "" {
 			storeID, err = client.ResolveStoreName(ctx, storeName)
 			if err != nil {
@@ -439,11 +471,13 @@ func makeUploadFileHandler(client GeminiClient) func(ctx context.Context, reques
 		}
 
 		opts := &gemini.UploadFileOptions{
-			StoreName:   storeID,
-			DisplayName: displayName,
-			MIMEType:    mimeType,
-			Metadata:    metadata,
-			Quiet:       true, // Suppress stdout progress
+			StoreName:      storeID,
+			DisplayName:    displayName,
+			MIMEType:       mimeType,
+			MaxChunkTokens: maxChunkTokens,
+			ChunkOverlap:   chunkOverlap,
+			Metadata:       metadata,
+			Quiet:          true, // Suppress stdout progress
 		}
 
 		file, err := client.UploadFile(ctx, path, opts)
