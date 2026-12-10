@@ -23,6 +23,7 @@ type GeminiClient interface {
 	ResolveFileName(ctx context.Context, nameOrID string) (string, error)
 	ImportFile(ctx context.Context, fileID, storeID string, opts *gemini.ImportFileOptions) error
 	Query(ctx context.Context, text string, storeName string, modelName string, metadataFilter string) (*genai.GenerateContentResponse, error)
+	QueryWithOptions(ctx context.Context, text string, opts *gemini.QueryOptions) (*genai.GenerateContentResponse, error)
 	UploadFile(ctx context.Context, path string, opts *gemini.UploadFileOptions) (*genai.File, error)
 	DeleteFile(ctx context.Context, name string) error
 	ResolveDocumentName(ctx context.Context, storeNameOrID, docNameOrID string) (string, error)
@@ -30,14 +31,29 @@ type GeminiClient interface {
 	Close()
 }
 
+// ServerConfig configures optional defaults for the MCP server.
+type ServerConfig struct {
+	DefaultQueryModel    string
+	DefaultThinkingLevel string
+}
+
 func RunServer(ctx context.Context, client GeminiClient, enabledTools []string) error {
-	s := NewServer(client, enabledTools)
+	return RunServerWithConfig(ctx, client, enabledTools, ServerConfig{})
+}
+
+func RunServerWithConfig(ctx context.Context, client GeminiClient, enabledTools []string, cfg ServerConfig) error {
+	s := NewServerWithConfig(client, enabledTools, cfg)
 	return server.ServeStdio(s)
 }
 
 // NewServer creates a new MCP server instance with the configured tools.
 // It is exported to allow testing of the server configuration and tool registration.
 func NewServer(client GeminiClient, enabledTools []string) *server.MCPServer {
+	return NewServerWithConfig(client, enabledTools, ServerConfig{})
+}
+
+// NewServerWithConfig creates a new MCP server instance with the configured tools and defaults.
+func NewServerWithConfig(client GeminiClient, enabledTools []string, cfg ServerConfig) *server.MCPServer {
 	s := server.NewMCPServer(
 		"Gemini File Search",
 		"1.0.0",
@@ -178,13 +194,18 @@ func NewServer(client GeminiClient, enabledTools []string) *server.MCPServer {
 
 	// Tool: query_knowledge_base
 	if isToolEnabled("query_knowledge_base") || isToolEnabled("query") || isToolEnabled("all") {
+		defaultModel := cfg.DefaultQueryModel
+		if defaultModel == "" {
+			defaultModel = constants.DefaultModel
+		}
 		s.AddTool(mcp.NewTool("query_knowledge_base",
 			mcp.WithDescription("Query the knowledge base using Gemini File Search. Use this to answer questions based on uploaded documents."),
 			mcp.WithString("query", mcp.Required(), mcp.Description("The question or query to ask.")),
 			mcp.WithString("store_name", mcp.Description("The resource name or display name of the store to search. If omitted, searches all stores (if supported) or requires specific configuration.")),
-			mcp.WithString("model", mcp.Description("The model to use (default: "+constants.DefaultModel+").")),
+			mcp.WithString("model", mcp.Description("The model to use (default: "+defaultModel+").")),
+			mcp.WithString("thinking_level", mcp.Description("Optional thinking level: minimal, low, medium, high.")),
 			mcp.WithString("metadata_filter", mcp.Description("Optional metadata filter expression to narrow search results. Examples: 'category = \"research\"' for exact match, 'status = \"reviewed\" AND priority = \"high\"' for multiple conditions, 'author = \"Smith\"' for filtering by author metadata.")),
-		), makeQueryKnowledgeBaseHandler(client))
+		), makeQueryKnowledgeBaseHandler(client, cfg))
 	}
 
 	// Tool: upload_file
@@ -292,7 +313,7 @@ func getBoolArg(args map[string]interface{}, key string) bool {
 	return b && ok
 }
 
-func makeQueryKnowledgeBaseHandler(client GeminiClient) func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+func makeQueryKnowledgeBaseHandler(client GeminiClient, cfg ServerConfig) func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	return func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		if client == nil {
 			return mcp.NewToolResultError("Gemini API key not configured. Please set GEMINI_API_KEY environment variable."), nil
@@ -309,7 +330,14 @@ func makeQueryKnowledgeBaseHandler(client GeminiClient) func(ctx context.Context
 		storeName, _ := getStringArg(args, "store_name")
 		model, _ := getStringArg(args, "model")
 		if model == "" {
+			model = cfg.DefaultQueryModel
+		}
+		if model == "" {
 			model = constants.DefaultModel
+		}
+		thinkingLevel, _ := getStringArg(args, "thinking_level")
+		if thinkingLevel == "" {
+			thinkingLevel = cfg.DefaultThinkingLevel
 		}
 		metadataFilter, _ := getStringArg(args, "metadata_filter")
 
@@ -322,7 +350,12 @@ func makeQueryKnowledgeBaseHandler(client GeminiClient) func(ctx context.Context
 			}
 		}
 
-		resp, err := client.Query(ctx, query, storeID, model, metadataFilter)
+		resp, err := client.QueryWithOptions(ctx, query, &gemini.QueryOptions{
+			StoreName:      storeID,
+			ModelName:      model,
+			MetadataFilter: metadataFilter,
+			ThinkingLevel:  thinkingLevel,
+		})
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}

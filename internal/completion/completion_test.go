@@ -94,6 +94,7 @@ func TestCompleterGetModelNames(t *testing.T) {
 
 		// Check for expected models
 		expectedModels := map[string]bool{
+			"gemini-4-hydrogen":             true,
 			"gemini-3-pro-preview":          true,
 			"gemini-2.5-pro":                true,
 			"gemini-2.5-flash":              true,
